@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>llamatop</title>
+    <link rel="icon" href="./icon.svg" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <img src="./icon.svg" alt="" />llamatop<span class="version" id="version"></span>
+      </div>
+      <div class="spacer"></div>
+      <button class="chip ghost" id="gateway" title="The address pi and opencode use"></button>
+      <button class="ghost" id="rescan" title="Look for models and builds again"></button>
+      <button class="ghost" id="settings-button"></button>
+    </header>
+    <div class="columns">
+      <aside id="side"></aside>
+      <main id="main"></main>
+    </div>
+    <div id="toast" role="status" hidden></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,654 @@
+// llamatop's core: the settings, the runs, the models and llama.cpp builds found, the running servers and the
+// gateway, and what the window may ask of them (src/server.ts maps its requests here). No Electron in here:
+// the shell gives what only it can (a folder dialog, the theme) through `shell`.
+//
+// Its files, in its state folder (Electron's userData/state, or --state= for tools/dev.ts):
+//   settings.json   folders, builds, the gateway's port and key, where pi's and opencode's configs are
+//   runs.json       the runs
+//   models.json     the model files' headers read so far (so a launch doesn't read them again)
+//   pids.json       the llama-servers running, to stop them after a crash (src/processes.ts)
+//   awake.json      the graphics cards kept awake, to put them back after a crash (src/awake.ts)
+// And, as runs change, llamatop's own provider in pi's and opencode's configs (syncClients).
+
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { Awake } from "./awake.ts";
+import { type Binary, Binaries, onPath, resolveBinary } from "./binaries.ts";
+import {
+  type Client,
+  CLIENTS,
+  type ClientPlan,
+  defaultConfigPath,
+  planClient,
+  withoutProvider,
+  writeConfig,
+} from "./clients.ts";
+import { type Fit, Fitter } from "./fit.ts";
+import { type Gateway, GatewayError, startGateway } from "./gateway.ts";
+import { commonFolders, memoryEstimate, type ModelFile, ModelFinder } from "./models.ts";
+import { Processes, type Running } from "./processes.ts";
+import { cleanEnv, cleanName, cleanOptions, commandLine, nameFor, type Run, splitArgs } from "./runs.ts";
+
+/** A mistake the user can fix (shown as is, answered with 400). */
+export class UserError extends Error {}
+
+export type Theme = "auto" | "light" | "dark";
+
+export interface Settings {
+  /** Model folders of the user's own, looked through with the common ones (src/models.ts). */
+  folders: string[];
+  /** llama-server files or llama.cpp checkouts, besides the one on the PATH. */
+  binaries: string[];
+  /** The build a run uses when it names none; "": the PATH's, else the first that works. */
+  defaultBinary: string;
+  gatewayPort: number;
+  gatewayKey: string;
+  /** The provider llamatop owns in pi's and opencode's configs. */
+  providerId: string;
+  /** Where those configs are; "": the usual place. */
+  configPaths: Record<Client, string>;
+  theme: Theme;
+  /** The context new runs get (tokens; the model's own when it was trained on less). */
+  defaultContext: number;
+  /** Keep the graphics cards from powering down while a run is loading or ready (src/awake.ts). */
+  keepCardsAwake: boolean;
+}
+
+export interface Shell {
+  chooseFolder?(title: string): Promise<string | null>;
+  chooseFile?(title: string): Promise<string | null>;
+  setTheme?(theme: Theme): void;
+}
+
+const defaults = (): Settings => ({
+  folders: [],
+  binaries: [],
+  defaultBinary: "",
+  gatewayPort: 9931,
+  gatewayKey: randomUUID().replaceAll("-", ""),
+  providerId: "llamatop",
+  configPaths: { pi: "", opencode: "" },
+  theme: "auto",
+  // a model's full context is often 262 144 tokens or more: 12 GB of KV cache for a 4B model, which a sleeping
+  // card moves into the computer's memory. pi's and opencode's prompts fit in 32K with room to work, and
+  // they compact their sessions against the contextWindow llamatop writes for them.
+  defaultContext: 32768,
+  keepCardsAwake: true,
+});
+
+function readJson<T>(path: string, fallback: T): T {
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Written whole through a temporary file: a crash mid-write never leaves half a file. */
+function writeJson(path: string, value: unknown) {
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
+  renameSync(tmp, path);
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+const expand = (p: string) => (p.startsWith("~/") || p === "~" ? join(homedir(), p.slice(1)) : p);
+
+export class Core {
+  readonly dir: string;
+  settings: Settings;
+  runs: Run[];
+  models: ModelFile[] = [];
+  binaries: Binary[] = [];
+  appVersion = "dev";
+  shell: Shell = {};
+  scanning = false;
+  gateway: Gateway | null = null;
+  gatewayError = "";
+  readonly processes: Processes;
+  readonly awake: Awake;
+  readonly #finder = new ModelFinder();
+  readonly #builds = new Binaries();
+  readonly #fitter = new Fitter();
+  readonly #listeners = new Set<() => void>();
+  readonly #lastUsed = new Map<string, number>();
+  #changeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(dir: string) {
+    this.dir = dir;
+    mkdirSync(dir, { recursive: true });
+    this.settings = { ...defaults(), ...readJson<Partial<Settings>>(join(dir, "settings.json"), {}) };
+    // a settings.json from before a client was added lacks its entry
+    const paths: Partial<Settings["configPaths"]> = this.settings.configPaths;
+    this.settings.configPaths = { pi: paths.pi ?? "", opencode: paths.opencode ?? "" };
+    this.runs = readJson<Run[]>(join(dir, "runs.json"), []);
+    this.#finder.load(readJson(join(dir, "models.json"), []));
+    this.awake = new Awake(join(dir, "awake.json"));
+    this.processes = new Processes(join(dir, "pids.json"), () => {
+      this.#holdCards();
+      this.changed();
+    });
+  }
+
+  /** Cards awake while a run is loading or ready (and the setting is on), back to their own way otherwise. */
+  #holdCards(again = false) {
+    const want = this.settings.keepCardsAwake && this.processes.live().length > 0;
+    // called on every line a server writes: only a change is acted on
+    if (want === this.#cardsWanted && !again) return;
+    this.#cardsWanted = want;
+    if (want || this.awake.holding) this.awake.hold(want);
+  }
+  #cardsWanted = false;
+
+  /** Ask for the right to switch the cards' power saving (the system's password dialog), then use it at once. */
+  async allowCards() {
+    try {
+      await this.awake.allow();
+    } catch (e) {
+      throw new UserError((e as Error).message);
+    }
+    this.#holdCards(true);
+    this.changed();
+  }
+
+  async init() {
+    writeJson(join(this.dir, "settings.json"), this.settings); // the gateway key, kept from the first start
+    this.awake.recover();
+    const reaped = this.processes.reap();
+    if (reaped) console.log(`Stopped ${reaped} llama-server(s) left running by a previous llamatop`);
+    await this.startGateway();
+    await this.scan();
+  }
+
+  async stop() {
+    await this.processes.stopAll();
+    this.#cardsWanted = false;
+    this.awake.hold(false);
+    await this.gateway?.close();
+    this.gateway = null;
+  }
+
+  // ------------------------------------------------------------------ change notices
+
+  /** Call `fn` after changes (several in a row: once). Returns the unsubscribe. */
+  onChange(fn: () => void) {
+    this.#listeners.add(fn);
+    return () => this.#listeners.delete(fn);
+  }
+  changed() {
+    clearTimeout(this.#changeTimer);
+    this.#changeTimer = setTimeout(() => {
+      for (const fn of this.#listeners) fn();
+    }, 50);
+  }
+
+  /** Runs changed: kept, and pi's and opencode's configs follow at once. */
+  #saveRuns() {
+    writeJson(join(this.dir, "runs.json"), this.runs);
+    this.syncClients();
+  }
+  #saveSettings() {
+    writeJson(join(this.dir, "settings.json"), this.settings);
+    this.changed();
+  }
+
+  // ------------------------------------------------------------------ what's on disk
+
+  folders() {
+    return [...commonFolders(), ...this.settings.folders];
+  }
+
+  /** Look through the folders for models, and ask the builds their versions. */
+  async scan() {
+    if (this.scanning) return;
+    this.scanning = true;
+    this.changed();
+    try {
+      this.models = await this.#finder.find(this.folders());
+      writeJson(join(this.dir, "models.json"), this.#finder.dump());
+      this.binaries = await this.#builds.list(this.settings.binaries);
+      // a run with no context set tells clients its model's: known once the models are read
+      this.syncClients();
+    } finally {
+      this.scanning = false;
+      this.changed();
+    }
+  }
+
+  model(path: string) {
+    return this.models.find((m) => m.path === path);
+  }
+
+  /** The llama-server a run starts. */
+  binaryFor(run: Run): string {
+    if (run.binary) return run.binary;
+    if (this.settings.defaultBinary) return this.settings.defaultBinary;
+    return onPath() ?? this.binaries.find((b) => b.ok)?.path ?? "llama-server";
+  }
+
+  // ------------------------------------------------------------------ the gateway
+
+  async startGateway() {
+    await this.gateway?.close();
+    this.gateway = null;
+    try {
+      this.gateway = await startGateway(
+        {
+          list: () =>
+            this.runs.map((r) => ({
+              name: r.name,
+              ready: this.processes.get(r.id)?.phase === "ready",
+              context: Number(r.options.ctx) || this.model(r.model)?.contextLength || 0,
+            })),
+          ensure: (name) => this.ensure(name),
+          only: () => {
+            const live = this.processes.live().filter((p) => p.phase === "ready");
+            return live.length === 1 ? live[0] : null;
+          },
+          used: (name) => {
+            this.#lastUsed.set(name, Date.now());
+            this.changed();
+          },
+        },
+        { port: this.settings.gatewayPort, key: () => this.settings.gatewayKey },
+      );
+      this.gatewayError = "";
+    } catch (e) {
+      const err = e as NodeJS.ErrnoException;
+      this.gatewayError =
+        err.code === "EADDRINUSE"
+          ? `Port ${this.settings.gatewayPort} is taken (another llama-server?): stop it, or pick another port`
+          : err.message;
+    }
+    this.changed();
+  }
+
+  gatewayUrl() {
+    return `http://127.0.0.1:${this.gateway?.port ?? this.settings.gatewayPort}/v1`;
+  }
+
+  /** The server for the run a client names: started first if it's marked "start on request". */
+  async ensure(name: string): Promise<Running> {
+    const run = this.runs.find((r) => r.name === name);
+    if (!run) throw new GatewayError(404, `llamatop has no run named "${name}"`);
+    const live = this.processes.get(run.id);
+    if (live?.phase === "ready") return live;
+    if (live?.phase !== "loading" && !run.onDemand) {
+      throw new GatewayError(
+        503,
+        `"${name}" is not started: start it in llamatop, or turn on "Start on request"`,
+      );
+    }
+    try {
+      return await this.startRun(run.id);
+    } catch (e) {
+      throw new GatewayError(503, (e as Error).message);
+    }
+  }
+
+  // ------------------------------------------------------------------ runs
+
+  run(id: string): Run {
+    const r = this.runs.find((x) => x.id === id);
+    if (!r) throw new UserError("That run no longer exists");
+    return r;
+  }
+
+  #names(except?: string) {
+    return new Set(this.runs.filter((r) => r.id !== except).map((r) => r.name));
+  }
+
+  /** A new run of the model at `path`, with nothing set: llama-server's own defaults. */
+  createRun(path: string): Run {
+    const m = this.model(path);
+    if (!m || m.kind !== "model") throw new UserError("Pick a model file");
+    const run: Run = {
+      id: randomUUID(),
+      name: nameFor(m.file, this.#names()),
+      model: m.path,
+      mmproj: m.mmproj[0] ?? "",
+      loras: [],
+      binary: "",
+      // set, not left empty: empty means the model's whole context (src/core.ts defaults)
+      options: {
+        ctx: m.contextLength
+          ? Math.min(this.settings.defaultContext, m.contextLength)
+          : this.settings.defaultContext,
+      },
+      extraArgs: "",
+      env: {},
+      onDemand: true,
+      exclusive: false,
+      clients: { pi: false, opencode: false },
+      caps: { tools: m.tools, reasoning: m.reasoning },
+    };
+    this.runs.push(run);
+    this.#saveRuns();
+    return run;
+  }
+
+  /** The same run under another name: the way to try another setting without losing this one. */
+  duplicateRun(id: string): Run {
+    const src = this.run(id);
+    const copy: Run = structuredClone({ ...src, id: randomUUID(), clients: { pi: false, opencode: false } });
+    copy.name = nameFor(src.name, this.#names());
+    this.runs.splice(this.runs.indexOf(src) + 1, 0, copy);
+    this.#saveRuns();
+    return copy;
+  }
+
+  /** Change a run from the window's form; checked first, nothing changed when something is wrong. */
+  updateRun(id: string, patch: Record<string, unknown>) {
+    const run = this.run(id);
+    const next: Run = structuredClone(run);
+    if ("name" in patch) {
+      const name = cleanName(str(patch.name));
+      if (!name) throw new UserError("A run needs a name");
+      if (this.#names(id).has(name)) throw new UserError(`Another run is already named "${name}"`);
+      next.name = name;
+    }
+    if ("model" in patch) {
+      const m = this.model(str(patch.model));
+      if (!m || m.kind !== "model") throw new UserError("Pick a model file");
+      next.model = m.path;
+    }
+    if ("mmproj" in patch) next.mmproj = str(patch.mmproj);
+    if ("loras" in patch) next.loras = Array.isArray(patch.loras) ? patch.loras.map(str).filter(Boolean) : [];
+    if ("binary" in patch) next.binary = str(patch.binary);
+    if ("options" in patch) next.options = cleanOptions((patch.options ?? {}) as Record<string, unknown>);
+    if ("extraArgs" in patch) {
+      next.extraArgs = str(patch.extraArgs);
+      try {
+        splitArgs(next.extraArgs);
+      } catch (e) {
+        throw new UserError((e as Error).message);
+      }
+    }
+    if ("env" in patch) {
+      try {
+        next.env = cleanEnv((patch.env ?? {}) as Record<string, unknown>);
+      } catch (e) {
+        throw new UserError((e as Error).message);
+      }
+    }
+    for (const k of ["onDemand", "exclusive"] as const) if (k in patch) next[k] = patch[k] === true;
+    if (patch.clients && typeof patch.clients === "object") {
+      const c = patch.clients as Record<string, unknown>;
+      for (const k of CLIENTS) if (k in c) next.clients[k] = c[k] === true;
+    }
+    if (patch.caps && typeof patch.caps === "object") {
+      const c = patch.caps as Record<string, unknown>;
+      if ("tools" in c) next.caps.tools = c.tools === true;
+      if ("reasoning" in c) next.caps.reasoning = c.reasoning === true;
+    }
+    Object.assign(run, next);
+    this.#saveRuns();
+  }
+
+  async deleteRun(id: string) {
+    const run = this.run(id);
+    await this.processes.stop(id);
+    this.processes.forget(id);
+    this.runs = this.runs.filter((r) => r !== run);
+    this.#saveRuns();
+  }
+
+  /** Start a run; an exclusive run stops the others first, and any start stops a running exclusive one. */
+  async startRun(id: string): Promise<Running> {
+    const run = this.run(id);
+    const others = this.processes.live().filter((p) => p.runId !== id);
+    const toStop = run.exclusive
+      ? others
+      : others.filter((p) => this.runs.find((r) => r.id === p.runId)?.exclusive);
+    await Promise.all(toStop.map((p) => this.processes.stop(p.runId)));
+    try {
+      return await this.processes.start(run, this.binaryFor(run));
+    } catch (e) {
+      throw new UserError((e as Error).message);
+    }
+  }
+
+  /**
+   * Where a run would go in memory, as llama.cpp works it out (src/fit.ts); null with the reason when its build
+   * has no llama-fit-params. `busy`: other runs are loaded, so the cards' free memory doesn't count what they hold.
+   */
+  async fit(id: string): Promise<{ fit: Fit | null; why: string; busy: string[] }> {
+    const run = this.run(id);
+    const live = this.processes.live().filter((p) => p.runId !== id);
+    // what's free on the cards changes as runs start and stop: answers from before don't hold
+    const now = live
+      .map((p) => p.runId)
+      .sort()
+      .join();
+    if (now !== this.#fitLive) this.#fitter.forget();
+    this.#fitLive = now;
+    try {
+      return {
+        fit: await this.#fitter.fit(run, this.binaryFor(run)),
+        why: "",
+        busy: live.map((p) => p.name),
+      };
+    } catch (e) {
+      return { fit: null, why: (e as Error).message, busy: [] };
+    }
+  }
+  #fitLive = "";
+
+  async stopRun(id: string) {
+    await this.processes.stop(this.run(id).id);
+  }
+
+  log(id: string, since: number) {
+    return this.processes.log(id, since);
+  }
+
+  // ------------------------------------------------------------------ pi and opencode
+
+  configPath(client: Client) {
+    return expand(this.settings.configPaths[client]) || defaultConfigPath(client);
+  }
+
+  clientPlan(client: Client): ClientPlan {
+    const runs = this.runs
+      .filter((r) => r.clients[client])
+      .map((run) => ({ run, model: this.model(run.model) }));
+    return planClient(client, this.configPath(client), this.settings.providerId, runs, {
+      url: this.gatewayUrl(),
+      key: this.settings.gatewayKey,
+    });
+  }
+
+  /** How each config stands since it was last brought up to date: what it lists, and what went wrong. */
+  clients: Record<Client, { path: string; listed: string[]; error: string; others: ClientPlan["others"] }> = {
+    pi: { path: "", listed: [], error: "", others: [] },
+    opencode: { path: "", listed: [], error: "", others: [] },
+  };
+
+  /**
+   * Bring pi's and opencode's configs in line with the runs: called after every change to runs or settings, so a
+   * switch turned on (or a run renamed, its context changed…) is in the config at once. A file only changes
+   * when its llamatop provider differs; one that isn't valid JSON is left alone and the window says so.
+   */
+  syncClients() {
+    for (const c of CLIENTS) {
+      const plan = this.clientPlan(c);
+      let error = plan.error;
+      if (!error && plan.changed) {
+        try {
+          writeConfig(plan.path, plan.after);
+        } catch (e) {
+          error = `Could not write ${plan.path}: ${(e as Error).message}`;
+        }
+      }
+      if (error) console.error(`${c}: ${error}`);
+      this.clients[c] = { path: plan.path, listed: plan.runs, error, others: plan.others };
+    }
+    this.changed();
+  }
+
+  /** Take llamatop's provider `id` out of `path` (the provider was renamed, or the config moved). */
+  #dropProvider(client: Client, path: string, id: string) {
+    let text;
+    try {
+      text = readFileSync(path, "utf8");
+    } catch {
+      return; // no such file: nothing to take out
+    }
+    const after = withoutProvider(client, text, id);
+    if (after !== text) writeConfig(path, after);
+  }
+
+  /** Remove one of the user's own providers that points at the gateway (its model list goes stale). */
+  removeProvider(client: Client, id: string) {
+    const plan = this.clientPlan(client);
+    if (!plan.others.some((o) => o.id === id)) throw new UserError(`No provider "${id}" to remove`);
+    writeConfig(plan.path, withoutProvider(client, plan.before, id));
+    this.syncClients();
+  }
+
+  // ------------------------------------------------------------------ settings
+
+  async setSettings(patch: Record<string, unknown>) {
+    const s = this.settings;
+    const was = {
+      id: s.providerId,
+      paths: { pi: this.configPath("pi"), opencode: this.configPath("opencode") },
+    };
+    let gateway = false;
+    if ("gatewayPort" in patch) {
+      const port = Number(patch.gatewayPort);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new UserError("A port is 1 to 65535");
+      gateway = port !== s.gatewayPort;
+      s.gatewayPort = port;
+    }
+    if ("defaultContext" in patch) {
+      const n = Number(patch.defaultContext);
+      if (!Number.isInteger(n) || n < 512)
+        throw new UserError("A context is a whole number of tokens, 512 or more");
+      s.defaultContext = n;
+    }
+    if ("providerId" in patch) {
+      const id = str(patch.providerId).trim();
+      if (!/^[\w.-]+$/.test(id)) throw new UserError("A provider id is letters, digits, . _ and -");
+      s.providerId = id;
+    }
+    if ("defaultBinary" in patch) s.defaultBinary = str(patch.defaultBinary);
+    if ("keepCardsAwake" in patch) {
+      s.keepCardsAwake = patch.keepCardsAwake === true;
+      this.#holdCards();
+    }
+    if (patch.configPaths && typeof patch.configPaths === "object") {
+      const c = patch.configPaths as Record<string, unknown>;
+      for (const k of CLIENTS) if (k in c) s.configPaths[k] = str(c[k]).trim();
+    }
+    if ("theme" in patch && ["auto", "light", "dark"].includes(str(patch.theme))) {
+      s.theme = patch.theme as Theme;
+      this.shell.setTheme?.(s.theme);
+    }
+    if (patch.newGatewayKey === true) s.gatewayKey = randomUUID().replaceAll("-", "");
+    this.#saveSettings();
+    if (gateway) await this.startGateway();
+    // a provider renamed or a config moved: the old entry would stay behind, pointing at runs it no longer has
+    for (const c of CLIENTS) {
+      if (was.id !== s.providerId || was.paths[c] !== this.configPath(c)) {
+        try {
+          this.#dropProvider(c, was.paths[c], was.id);
+        } catch (e) {
+          console.error(`${c}: ${(e as Error).message}`);
+        }
+      }
+    }
+    this.syncClients(); // the gateway's address, its key, the provider id: all in the configs
+  }
+
+  async addFolder(path: string) {
+    const p = expand(path.trim());
+    if (!p) return;
+    if (!this.settings.folders.includes(p)) this.settings.folders.push(p);
+    this.#saveSettings();
+    await this.scan();
+  }
+  async removeFolder(path: string) {
+    this.settings.folders = this.settings.folders.filter((f) => f !== path);
+    this.#saveSettings();
+    await this.scan();
+  }
+  async addBinary(path: string) {
+    const p = resolveBinary(expand(path.trim()));
+    if (!p) return;
+    if (!this.settings.binaries.includes(p)) this.settings.binaries.push(p);
+    this.#saveSettings();
+    await this.scan();
+  }
+  async removeBinary(path: string) {
+    this.settings.binaries = this.settings.binaries.filter((b) => b !== path);
+    if (this.settings.defaultBinary === path) this.settings.defaultBinary = "";
+    this.#saveSettings();
+    await this.scan();
+  }
+
+  // ------------------------------------------------------------------ what the window shows
+
+  state() {
+    const used = (name: string) => this.#lastUsed.get(name) ?? 0;
+    return {
+      version: this.appVersion,
+      scanning: this.scanning,
+      gateway: {
+        url: this.gatewayUrl(),
+        port: this.gateway?.port ?? this.settings.gatewayPort,
+        up: !!this.gateway,
+        error: this.gatewayError,
+        key: this.settings.gatewayKey,
+      },
+      settings: this.settings,
+      cards: {
+        list: this.awake.cards(),
+        holding: this.awake.holding,
+        error: this.awake.error,
+        // shown before "Allow" asks for the password: exactly what it runs as root
+        allowScript: this.awake.allowScript(),
+      },
+      configPaths: { pi: this.configPath("pi"), opencode: this.configPath("opencode") },
+      clients: this.clients,
+      commonFolders: commonFolders(),
+      defaultBinary: this.binaryFor({ binary: "" } as Run),
+      binaries: this.binaries,
+      models: this.models,
+      runs: this.runs.map((run) => {
+        const p = this.processes.get(run.id);
+        const m = this.model(run.model);
+        const mmproj = run.mmproj ? (this.model(run.mmproj)?.size ?? 0) : 0;
+        return {
+          ...run,
+          missing: !m,
+          command: commandLine(run, this.binaryFor(run)),
+          memory: m
+            ? memoryEstimate(
+                m,
+                Number(run.options.ctx) || 0,
+                String(run.options.cacheK ?? "f16"),
+                String(run.options.cacheV ?? "f16"),
+                mmproj,
+              )
+            : null,
+          context: Number(run.options.ctx) || m?.contextLength || 0,
+          lastUsed: used(run.name),
+          status: p
+            ? {
+                phase: p.phase,
+                port: p.port,
+                pid: p.pid,
+                startedAt: p.startedAt,
+                readyAt: p.readyAt,
+                error: p.error,
+                speed: p.speed,
+              }
+            : null,
+        };
+      }),
+    };
+  }
+}

@@ -1,0 +1,90 @@
+import { fakeModel, scratch } from "./_env.ts";
+import { symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "vite-plus/test";
+import { readGguf, writeGguf } from "../src/gguf.ts";
+import { describe as describeModel, memoryEstimate, ModelFinder, quantOf } from "../src/models.ts";
+
+test("gguf: values after a long token array are read, the array only counted", async () => {
+  const dir = scratch("gguf-array");
+  const tokens = Array.from({ length: 5000 }, (_, i) => `tok${i}`);
+  writeFileSync(
+    join(dir, "a.gguf"),
+    writeGguf({ "general.architecture": "llama", "tokenizer.ggml.tokens": tokens, "llama.block_count": 32 }),
+  );
+  const h = await readGguf(join(dir, "a.gguf"));
+  expect(h.meta["tokenizer.ggml.tokens"]).toEqual({ arrayLength: 5000 });
+  expect(h.meta["llama.block_count"]).toBe(32);
+  expect(h.tensorCount).toBe(1);
+});
+
+test("gguf: a file that isn't one is refused", async () => {
+  const dir = scratch("gguf-bad");
+  writeFileSync(join(dir, "x.gguf"), "hello, not a model");
+  await expect(readGguf(join(dir, "x.gguf"))).rejects.toThrow(/not a GGUF/);
+});
+
+test("models: quantization from the file name first, the header's file type otherwise", () => {
+  expect(quantOf("Qwen3.8-27B-UD-IQ4_XS.gguf", 30)).toBe("UD-IQ4_XS");
+  expect(quantOf("gemma-4-26B_q4_0-it.gguf", 2)).toBe("Q4_0");
+  expect(quantOf("model-00001-of-00003.gguf", 15)).toBe("Q4_K_M");
+  expect(quantOf("mmproj-F16.gguf", 1)).toBe("F16");
+});
+
+test("models: models, projectors and adapters found; vocab files, split parts and duplicates left out", async () => {
+  const dir = scratch("find");
+  fakeModel(join(dir, "a", "Alpha-Q4_K_M.gguf"), { "general.name": "Alpha" });
+  fakeModel(join(dir, "a", "mmproj-F16.gguf"), { "general.architecture": "clip", "general.type": "mmproj" });
+  fakeModel(join(dir, "b", "ggml-vocab-llama.gguf"), { "general.type": "vocab" }, 0);
+  fakeModel(join(dir, "b", "Big-Q8_0-00001-of-00002.gguf"));
+  fakeModel(join(dir, "b", "Big-Q8_0-00002-of-00002.gguf"));
+  fakeModel(join(dir, "b", "lora.gguf"), { "general.type": "adapter" });
+  // Hugging Face's cache: a symlink to the same file is one model
+  symlinkSync(join(dir, "a", "Alpha-Q4_K_M.gguf"), join(dir, "b", "alpha-link.gguf"));
+  writeFileSync(join(dir, "b", "broken.gguf"), "nope");
+
+  const models = await new ModelFinder().find([dir, join(dir, "does-not-exist")]);
+  const byFile = Object.fromEntries(models.map((m) => [m.file, m]));
+  expect(Object.keys(byFile).sort()).toEqual(
+    ["Alpha-Q4_K_M.gguf", "Big-Q8_0-00001-of-00002.gguf", "lora.gguf", "mmproj-F16.gguf"].sort(),
+  );
+  expect(byFile["Alpha-Q4_K_M.gguf"].mmproj).toEqual([join(dir, "a", "mmproj-F16.gguf")]);
+  expect(byFile["mmproj-F16.gguf"].kind).toBe("mmproj");
+  expect(byFile["lora.gguf"].kind).toBe("adapter");
+  const big = byFile["Big-Q8_0-00001-of-00002.gguf"];
+  expect(big.parts).toBe(2);
+  expect(big.quant).toBe("Q8_0");
+});
+
+test("models: the KV cache counts only attention layers, and sliding-window layers up to their window", async () => {
+  const dir = scratch("kv");
+  const hybrid = describeModel(
+    "h.gguf",
+    await readGguf(
+      fakeModel(join(dir, "h.gguf"), {
+        "general.architecture": "qwen35",
+        "qwen35.block_count": 8,
+        "qwen35.context_length": 8192,
+        "qwen35.full_attention_interval": 4,
+        "qwen35.attention.head_count": 8,
+        "qwen35.attention.head_count_kv": 2,
+        "qwen35.attention.key_length": 128,
+        "qwen35.attention.value_length": 128,
+      }),
+    ),
+    1000,
+  )!;
+  // 2 attention layers of 8, 2 KV heads × 128
+  expect(hybrid.kvFull).toEqual({ k: 512, v: 512 });
+  // f16: 2 bytes per element, K and V
+  expect(memoryEstimate(hybrid, 1000, "f16", "f16", 300)).toEqual({
+    weights: 1000,
+    mmproj: 300,
+    kv: 1000 * (512 * 2 + 512 * 2),
+    total: 1300 + 1000 * (512 * 2 + 512 * 2),
+    tokens: 1000,
+  });
+  expect(memoryEstimate(hybrid, 1000, "q8_0", "q8_0").kv).toBeLessThan(memoryEstimate(hybrid, 1000).kv);
+  // no context set: the model's own
+  expect(memoryEstimate(hybrid, 0).tokens).toBe(8192);
+});

@@ -1,0 +1,193 @@
+// Where a run would go in memory, as llama.cpp itself works it out: llama-fit-params (shipped beside
+// llama-server in llama.cpp's builds) is given the run's model, flags and environment, and in about a second,
+// without loading the model, prints what each graphics card would hold (the model's part, the context, the
+// compute scratch), what stays in the computer's memory, and the options --fit would change to make it fit.
+// As in Inktyset (hand2tex's src/engine-profile.ts), whose parser this is.
+//
+// Only the flags llama-fit-params knows are passed (from its --help): the server's own (--jinja, --alias,
+// sampling…) don't change where anything goes, and an unknown one would make it refuse. The vision part
+// (mmproj) isn't in its figures: it's added as its file's size.
+
+import { execFile } from "node:child_process";
+import { existsSync, realpathSync } from "node:fs";
+import { stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { type Run, runArgs } from "./runs.ts";
+
+/** Where a run would go, in MiB (llama-fit-params's figures). */
+export interface Fit {
+  /** The graphics cards (none: the processor alone): their memory, and what would be on each. */
+  devices: { name: string; total: number; free: number; model: number; context: number; compute: number }[];
+  /** What would be in the computer's memory. */
+  host: { model: number; context: number; compute: number };
+  /** Layers on the cards, and how many of those keep their experts in the computer's memory; null: as asked. */
+  layers: { total: number; partial: number } | null;
+  /** The mmproj file's size: on the card besides the above (unless --no-mmproj-offload). */
+  vision: number;
+  /** The options llama.cpp would use (what it printed, e.g. "-c 262144 -ngl -1"). */
+  fitted: string;
+  /** --fit had to change something to make it fit (the options above say what). */
+  changed: boolean;
+  /** What llama.cpp said went wrong ("": nothing). */
+  problem: string;
+}
+
+/** What an option takes after it: nothing, a value, or a value it may go without ("[on|off|auto]"). */
+type Arity = "none" | "value" | "optional";
+
+/**
+ * The options in a llama.cpp program's --help: each line that starts with them, as
+ * "-ub,   --ubatch-size N      physical maximum batch size", the value's name one space after the last.
+ */
+export function parseHelp(help: string): Map<string, Arity> {
+  const flags = new Map<string, Arity>();
+  for (const line of help.split("\n")) {
+    if (!line.startsWith("-")) continue;
+    const names: string[] = [];
+    let rest = line;
+    for (;;) {
+      const m = /^(-{1,2}[A-Za-z0-9][\w.-]*)(,\s*)?/.exec(rest);
+      if (!m) break;
+      names.push(m[1]);
+      rest = rest.slice(m[0].length);
+      if (!m[2]) break;
+    }
+    const value = /^ (\S+)/.exec(rest)?.[1];
+    const arity: Arity = !value ? "none" : value.startsWith("[") ? "optional" : "value";
+    for (const n of names) flags.set(n, arity);
+  }
+  return flags;
+}
+
+/** `args` with only the options `flags` knows (and their values); the vision part is counted apart. */
+export function knownArgs(args: string[], flags: Map<string, Arity>): string[] {
+  const out: string[] = [];
+  // a value, not the next option: "-ngl -1" and "--reasoning-budget -1" take negative numbers
+  const isValue = (s: string | undefined) => s !== undefined && (!s.startsWith("-") || /^-\d/.test(s));
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const arity = a === "--mmproj" ? undefined : flags.get(a);
+    if (arity === "value") out.push(a, args[++i]);
+    else if (arity === "optional") out.push(a, ...(isValue(args[i + 1]) ? [args[++i]] : []));
+    else if (arity === "none") out.push(a);
+    // unknown here: left out with what looks like its value (a value alone would be taken for the model)
+    else if (isValue(args[i + 1])) i++;
+  }
+  return out;
+}
+
+const MEMORY_TABLE = "memory breakdown [MiB]";
+const DEVICE_ROW = /\|\s+- (.+?)\s*\|\s*(\d+) = (\d+) \+ \(\s*(\d+) =\s*(\d+) \+\s*(\d+) \+\s*(\d+)\s*\)/;
+const HOST_ROW = /\|\s+- Host\s*\|\s*(\d+) =\s*(\d+) \+\s*(\d+) \+\s*(\d+)/;
+const LAYERS_ROW = /common_params_fit_impl:\s+- .+?: +(\d+) layers(?: \((\d+) overflowing\))?, +\d+ MiB used/;
+
+/**
+ * llama-fit-params's answer, read: its log (-lv 4) and the options it printed. Its last memory table is the layout
+ * it chose (or, when nothing had to move, the one asked for).
+ */
+export function parseFit(log: string, printed: string): Omit<Fit, "vision"> {
+  let devices: Fit["devices"] = [];
+  let host: Fit["host"] = { model: 0, context: 0, compute: 0 };
+  let layers: Fit["layers"] = null;
+  const problems: string[] = [];
+  for (const line of log.split("\n")) {
+    // each layout it tries has its table, and its summary after it: the last one's are the choice
+    if (line.includes(MEMORY_TABLE)) {
+      devices = [];
+      host = { model: 0, context: 0, compute: 0 };
+      layers = null;
+      continue;
+    }
+    const d = DEVICE_ROW.exec(line);
+    if (d) {
+      const [, name, total, free, , model, context, compute] = d;
+      devices.push({ name, total: +total, free: +free, model: +model, context: +context, compute: +compute });
+      continue;
+    }
+    const h = HOST_ROW.exec(line);
+    if (h) {
+      host = { model: +h[2], context: +h[3], compute: +h[4] };
+      continue;
+    }
+    const l = LAYERS_ROW.exec(line);
+    if (l) {
+      layers ??= { total: 0, partial: 0 };
+      layers.total += +l[1];
+      layers.partial += +(l[2] ?? 0);
+      continue;
+    }
+    // "0.00.382.131 W common_fit_params: failed to fit params…", or an error
+    const said = /^\S+ ([EW]) (.*)$/.exec(line);
+    if (said && (said[1] === "E" || /fail|abort/i.test(said[2]))) problems.push(said[2].trim());
+  }
+  const changed = !/no changes needed/.test(log) && /successfully fit params/.test(log);
+  return { devices, host, layers, fitted: printed.trim(), changed, problem: problems.join("\n") };
+}
+
+/** llama-fit-params beside a llama-server (followed through symlinks: chef's exports are links); null: none. */
+export function fitTool(server: string): string | null {
+  let real = server;
+  try {
+    real = realpathSync(server);
+  } catch {
+    return null;
+  }
+  const f = join(dirname(real), process.platform === "win32" ? "llama-fit-params.exe" : "llama-fit-params");
+  return existsSync(f) ? f : null;
+}
+
+function run(bin: string, args: string[], env: NodeJS.ProcessEnv, timeout: number) {
+  return new Promise<{ out: string; err: string; failed: string }>((resolve) =>
+    execFile(bin, args, { env, timeout, maxBuffer: 32 << 20 }, (e, out, err) =>
+      resolve({ out, err, failed: e ? e.message : "" }),
+    ),
+  );
+}
+
+/** Asks llama-fit-params, remembering answers (same build, flags and environment: same answer). */
+export class Fitter {
+  #helps = new Map<string, Promise<Map<string, Arity>>>();
+  #answers = new Map<string, Promise<Fit>>();
+
+  #flags(tool: string) {
+    let f = this.#helps.get(tool);
+    if (!f) {
+      f = run(tool, ["--help"], process.env, 15_000).then(({ out, err }) => parseHelp(out + err));
+      this.#helps.set(tool, f);
+    }
+    return f;
+  }
+
+  /** Where `run` would go with `server`; throws when there's no llama-fit-params beside it. */
+  async fit(r: Run, server: string): Promise<Fit> {
+    const tool = fitTool(server);
+    if (!tool) throw new Error(`no llama-fit-params beside ${server}`);
+    const args = knownArgs(runArgs(r), await this.#flags(tool));
+    const key = JSON.stringify([tool, (await stat(tool)).mtimeMs, args, r.env, r.mmproj]);
+    let answer = this.#answers.get(key);
+    if (!answer) {
+      answer = (async () => {
+        const { out, err, failed } = await run(
+          tool,
+          [...args, "-lv", "4"],
+          { ...process.env, ...r.env },
+          120_000,
+        );
+        const fit = parseFit(err, out);
+        const vision = r.mmproj ? ((await stat(r.mmproj).catch(() => ({ size: 0 }))).size / 2 ** 20) | 0 : 0;
+        // a failure it didn't explain in its log: the program's own (a refused option, a model it can't read)
+        const problem = fit.problem || (failed ? err.trim().split("\n").at(-1) || failed : "");
+        return { ...fit, vision, problem };
+      })();
+      answer.catch(() => this.#answers.delete(key));
+      if (this.#answers.size > 200) this.#answers.clear();
+      this.#answers.set(key, answer);
+    }
+    return answer;
+  }
+
+  /** Free memory changed (a run started or stopped): the cards' figures are asked again. */
+  forget() {
+    this.#answers.clear();
+  }
+}

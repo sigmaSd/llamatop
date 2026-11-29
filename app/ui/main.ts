@@ -1,0 +1,1581 @@
+// The window: one page showing what llamatop's core says (src/core.ts state(), through src/server.ts) and
+// sending it the user's changes. No state of its own beyond which screen is open and what is being typed:
+// after each change notice it reads the state again and redraws — the main column only when no field there
+// has the focus (the live parts — status, speed, the start/stop button — are redrawn either way).
+//
+// Screens: a run (its model, build, flags, environment, clients, the command, its log), a model (what its
+// header says, its runs), a new run (pick a model), settings, and pi / opencode (the change to their configs,
+// shown before it's written).
+
+import "./desktop.ts";
+import type { Core } from "../../src/core.ts";
+import type { Fit } from "../../src/fit.ts";
+import { OPTIONS, type Option } from "../../src/runs.ts";
+
+type State = ReturnType<Core["state"]>;
+type RunView = State["runs"][number];
+type ModelView = State["models"][number];
+type Kid = Node | string | null | undefined | false;
+type View =
+  | { kind: "home" }
+  | { kind: "run"; id: string }
+  | { kind: "model"; path: string }
+  | { kind: "new" }
+  | { kind: "settings" }
+  | { kind: "clients" };
+
+// ------------------------------------------------------------------ small helpers
+
+/** Build an element: h("button", { class: "go", onclick }, "Start"). */
+function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  props: Record<string, unknown> | null,
+  ...kids: Kid[]
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props ?? {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v as EventListener);
+    else if (k === "class") el.className = String(v);
+    else if (k === "value") (el as unknown as HTMLInputElement).value = String(v);
+    else if (k === "checked") (el as unknown as HTMLInputElement).checked = !!v;
+    else el.setAttribute(k, v === true ? "" : String(v));
+  }
+  for (const kid of kids) if (kid !== null && kid !== undefined && kid !== false) el.append(kid);
+  return el;
+}
+
+const ICONS: Record<string, string> = {
+  play: '<path d="M7 5v14l11-7z"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  dup: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V6a2 2 0 0 1 2-2h10"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.7-4.4M4 4v4h4M4 13a8 8 0 0 0 14.7 4.4M20 20v-4h-4"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+  link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+};
+function icon(name: string) {
+  const span = document.createElement("span");
+  span.style.display = "inline-flex";
+  span.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] ?? ""}</svg>`; // our own markup only
+  return span;
+}
+
+/** Bytes in binary GB, as memory is sold (a "16 GB" card is 16384 MiB), files included so the figures add up. */
+const GB = (n: number) =>
+  n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(1)} GB` : `${n > 0 ? Math.max(1, Math.round(n / 2 ** 20)) : 0} MB`;
+/** llama-fit-params's MiB, the same way. */
+const mib = (n: number) => GB(n * 2 ** 20);
+const tokens = (n: number) => n.toLocaleString("en-US");
+const stem = (file: string) => file.replace(/-\d{5}-of-\d{5}\.gguf$/i, "").replace(/\.gguf$/i, "");
+const shortPath = (p: string) => p.replace(/^\/home\/[^/]+/, "~");
+
+async function get<T>(path: string): Promise<T> {
+  const r = await fetch(path);
+  const body = (await r.json()) as T & { error?: string };
+  if (!r.ok) throw new Error(body.error ?? r.statusText);
+  return body;
+}
+async function post<T = unknown>(name: string, body: unknown = {}): Promise<T> {
+  const r = await fetch(`/api/${name}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-llamatop": "1" },
+    body: JSON.stringify(body),
+  });
+  const out = (await r.json()) as T & { error?: string };
+  if (!r.ok) throw new Error(out.error ?? r.statusText);
+  return out;
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+function toast(text: string, bad = false) {
+  const el = document.getElementById("toast")!;
+  el.textContent = text;
+  el.className = bad ? "bad" : "";
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.hidden = true), bad ? 6000 : 2500);
+}
+/** Do `work`; its error, if any, shown in a toast; then the state read again. */
+async function act(work: () => Promise<unknown>, done?: string) {
+  try {
+    await work();
+    if (done) toast(done);
+  } catch (e) {
+    toast((e as Error).message, true);
+  }
+  await refresh(true);
+}
+async function copy(text: string, what = "Copied") {
+  await navigator.clipboard.writeText(text);
+  toast(what);
+}
+
+// ------------------------------------------------------------------ state
+
+let state: State | null = null;
+let view: View = { kind: "home" };
+try {
+  view = (JSON.parse(sessionStorage.getItem("view") ?? "null") as View | null) ?? view;
+} catch {
+  /* a fresh window */
+}
+function go(v: View) {
+  view = v;
+  try {
+    sessionStorage.setItem("view", JSON.stringify(v));
+  } catch {
+    /* not worth failing for */
+  }
+  renderSide();
+  renderMain();
+  document.getElementById("main")!.scrollTop = 0;
+}
+
+async function refresh(force = false) {
+  try {
+    state = await get<State>("/api/state");
+  } catch (e) {
+    toast(`llamatop isn't answering: ${(e as Error).message}`, true);
+    return;
+  }
+  const t = state.settings.theme;
+  if (t === "auto") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = t;
+  renderTop();
+  renderSide();
+  const main = document.getElementById("main")!;
+  const busy = main.contains(document.activeElement) && document.activeElement?.matches("input, select");
+  if (force || !busy) renderMain();
+  else renderLive();
+}
+
+let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+const events = new EventSource("/api/events");
+events.onmessage = () => {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => void refresh(), 80);
+};
+
+// ------------------------------------------------------------------ top bar and side
+
+function renderTop() {
+  if (!state) return;
+  document.getElementById("version")!.textContent = state.version;
+  const gw = document.getElementById("gateway") as HTMLButtonElement;
+  gw.replaceChildren(
+    h("span", { class: `dot ${state.gateway.up ? "ready" : "failed"}` }),
+    state.gateway.up ? `127.0.0.1:${state.gateway.port}` : "Gateway off",
+  );
+  gw.className = `chip ghost${state.gateway.up ? "" : " bad"}`;
+  gw.onclick = () => go({ kind: "settings" });
+  const scan = document.getElementById("rescan") as HTMLButtonElement;
+  scan.replaceChildren(icon("refresh"), state.scanning ? "Looking…" : "");
+  scan.disabled = state.scanning;
+  scan.onclick = () => act(() => post("scan"));
+  const s = document.getElementById("settings-button") as HTMLButtonElement;
+  s.replaceChildren(icon("gear"));
+  s.title = "Settings";
+  s.onclick = () => go({ kind: "settings" });
+}
+
+function phaseOf(run: RunView) {
+  return run.status?.phase ?? "stopped";
+}
+
+function renderSide() {
+  if (!state) return;
+  const side = document.getElementById("side")!;
+  const runs = state.runs.map((run) => {
+    const model = state!.models.find((m) => m.path === run.model);
+    return h(
+      "button",
+      {
+        class: `item${view.kind === "run" && view.id === run.id ? " on" : ""}`,
+        onclick: () => go({ kind: "run", id: run.id }),
+        title: run.status?.error || run.command,
+      },
+      h("span", { class: `dot ${phaseOf(run)}` }),
+      h(
+        "span",
+        { class: "grow" },
+        h("span", { class: "name" }, run.name),
+        h(
+          "span",
+          { class: "sub" },
+          run.missing
+            ? "model missing"
+            : `${model?.quant ?? ""} · ${run.context ? `${tokens(run.context)} ctx` : ""}`,
+          run.status?.phase === "ready" && run.status.speed.predicted
+            ? ` · ${run.status.speed.predicted} tok/s`
+            : "",
+        ),
+      ),
+    );
+  });
+  const models = state.models
+    .filter((m) => m.kind === "model")
+    .map((m) => {
+      const n = state!.runs.filter((r) => r.model === m.path).length;
+      return h(
+        "button",
+        {
+          class: `item${view.kind === "model" && view.path === m.path ? " on" : ""}`,
+          onclick: () => go({ kind: "model", path: m.path }),
+          title: m.path,
+        },
+        h(
+          "span",
+          { class: "grow" },
+          h("span", { class: "name" }, stem(m.file)),
+          h(
+            "span",
+            { class: "sub" },
+            `${m.quant} · ${GB(m.size)}${m.mmproj.length ? " · vision" : ""}${n ? ` · ${n} run${n > 1 ? "s" : ""}` : ""}`,
+          ),
+        ),
+      );
+    });
+  side.replaceChildren(
+    h(
+      "div",
+      { class: "side-head" },
+      h("h2", null, "Runs"),
+      h(
+        "button",
+        { class: "small ghost", onclick: () => go({ kind: "new" }), title: "New run" },
+        icon("plus"),
+        "New",
+      ),
+    ),
+    ...(runs.length
+      ? runs
+      : [h("p", { class: "sub", style: "padding: 4px 8px" }, "None yet: pick a model below.")]),
+    h("div", { class: "side-head", style: "margin-top: 14px" }, h("h2", null, `Models (${models.length})`)),
+    ...(models.length
+      ? models
+      : [
+          h(
+            "p",
+            { class: "sub", style: "padding: 4px 8px" },
+            state.scanning ? "Looking…" : "None found: add a folder in Settings.",
+          ),
+        ]),
+  );
+}
+
+// ------------------------------------------------------------------ the main column
+
+/** Redraw the main column, keeping the focused field (and where its cursor was). */
+function renderMain() {
+  if (!state) return;
+  const main = document.getElementById("main")!;
+  const focused = document.activeElement as HTMLInputElement | null;
+  const key = main.contains(focused) ? focused?.dataset.f : undefined;
+  const sel =
+    key && focused && "selectionStart" in focused ? [focused.selectionStart, focused.selectionEnd] : null;
+  const scroll = main.scrollTop;
+  let content: Node;
+  if (view.kind === "run") {
+    const run = state.runs.find((r) => r.id === (view as { id: string }).id);
+    content = run ? runView(run) : homeView();
+  } else if (view.kind === "model") {
+    const m = state.models.find((x) => x.path === (view as { path: string }).path);
+    content = m ? modelView(m) : homeView();
+  } else if (view.kind === "new") content = newView();
+  else if (view.kind === "settings") content = settingsView();
+  else if (view.kind === "clients") content = clientsView();
+  else content = homeView();
+  main.replaceChildren(content);
+  main.scrollTop = scroll;
+  if (key) {
+    const el = main.querySelector<HTMLInputElement>(`[data-f="${CSS.escape(key)}"]`);
+    if (el) {
+      el.focus();
+      if (sel && el.setSelectionRange && el.type === "text") el.setSelectionRange(sel[0], sel[1]);
+    }
+  }
+  followLog();
+}
+
+/** Only the parts that change on their own (status, speed): while the user is typing elsewhere. */
+function renderLive() {
+  if (!state || view.kind !== "run") return;
+  const run = state.runs.find((r) => r.id === (view as { id: string }).id);
+  const live = document.getElementById("live");
+  if (run && live) live.replaceWith(liveView(run));
+  followLog();
+}
+
+function homeView() {
+  const s = state!;
+  const ready = s.runs.filter((r) => phaseOf(r) === "ready").length;
+  return h(
+    "div",
+    { class: "empty" },
+    h("h1", null, s.runs.length ? `${s.runs.length} runs, ${ready} running` : "No runs yet"),
+    h(
+      "p",
+      null,
+      s.runs.length
+        ? "Pick one on the left."
+        : "A run is a model with the build and flags to start it with. Make one from a model.",
+    ),
+    h(
+      "p",
+      { style: "margin-top: 14px" },
+      h("button", { class: "go", onclick: () => go({ kind: "new" }) }, icon("plus"), "New run"),
+    ),
+  );
+}
+
+function newView() {
+  const models = state!.models.filter((m) => m.kind === "model");
+  return h(
+    "div",
+    null,
+    h("h1", null, "New run"),
+    h(
+      "p",
+      { class: "sub", style: "margin: 4px 0 14px" },
+      "Pick the model it starts. Everything else can be changed after.",
+    ),
+    models.length
+      ? h(
+          "div",
+          { class: "card list" },
+          ...models.map((m) =>
+            h(
+              "div",
+              { class: "line" },
+              h(
+                "div",
+                { class: "grow" },
+                h("div", null, stem(m.file)),
+                h(
+                  "div",
+                  { class: "sub" },
+                  `${m.arch} · ${m.quant} · ${GB(m.size)} · ${tokens(m.contextLength)} ctx · ${shortPath(m.dir)}`,
+                ),
+              ),
+              h("button", { class: "small", onclick: () => newRun(m.path) }, icon("plus"), "Run it"),
+            ),
+          ),
+        )
+      : h("p", { class: "note" }, "No models found. Add the folder they are in, in Settings."),
+  );
+}
+
+async function newRun(model: string) {
+  try {
+    const { id } = await post<{ id: string }>("run-create", { model });
+    await refresh(true);
+    go({ kind: "run", id });
+  } catch (e) {
+    toast((e as Error).message, true);
+  }
+}
+
+function modelView(m: ModelView) {
+  const runs = state!.runs.filter((r) => r.model === m.path);
+  const fact = (k: string, v: Kid) => [h("dt", null, k), h("dd", null, v)];
+  return h(
+    "div",
+    null,
+    h(
+      "div",
+      { class: "head" },
+      h("h1", { class: "grow selectable" }, stem(m.file)),
+      h("button", { class: "go", onclick: () => newRun(m.path) }, icon("plus"), "New run"),
+    ),
+    h("p", { class: "sub", style: "margin-top: 4px" }, m.title),
+    h("h2", null, "What its header says"),
+    h(
+      "dl",
+      { class: "facts card" },
+      ...fact("Architecture", m.arch),
+      ...fact("Quantization", m.quant),
+      ...fact("Size", `${GB(m.size)}${m.parts > 1 ? ` in ${m.parts} parts` : ""}`),
+      ...fact("Context", m.contextLength ? `${tokens(m.contextLength)} tokens` : "not said"),
+      ...fact("Layers", String(m.layers)),
+      ...fact(
+        "Chat template",
+        [m.tools ? "tool calls" : "", m.reasoning ? "thinking" : ""].filter(Boolean).join(", ") || "plain",
+      ),
+      ...fact(
+        "Vision",
+        m.mmproj.length ? m.mmproj.map((p) => p.split("/").at(-1)).join(", ") : "no mmproj next to it",
+      ),
+      ...fact("File", h("span", { class: "mono" }, m.path)),
+    ),
+    h("h2", null, `Runs of it (${runs.length})`),
+    runs.length
+      ? h(
+          "div",
+          { class: "card list" },
+          ...runs.map((r) =>
+            h(
+              "div",
+              { class: "line" },
+              h("span", { class: `dot ${phaseOf(r)}` }),
+              h(
+                "button",
+                {
+                  class: "ghost grow",
+                  style: "justify-content: start",
+                  onclick: () => go({ kind: "run", id: r.id }),
+                },
+                r.name,
+              ),
+              h("span", { class: "sub" }, r.context ? `${tokens(r.context)} ctx` : ""),
+            ),
+          ),
+        )
+      : h("p", { class: "sub" }, "None yet."),
+  );
+}
+
+// ------------------------------------------------------------------ a run
+
+function update(run: RunView, patch: Record<string, unknown>) {
+  return act(() => post("run-update", { id: run.id, patch }));
+}
+
+function liveView(run: RunView) {
+  const st = run.status;
+  const phase = phaseOf(run);
+  const label: Record<string, string> = {
+    stopped: "Stopped",
+    loading: "Loading…",
+    ready: "Running",
+    stopping: "Stopping…",
+    failed: "Failed",
+  };
+  const up = phase === "loading" || phase === "ready";
+  let line: Kid = h(
+    "span",
+    { class: "sub" },
+    run.onDemand ? "Starts when pi or opencode asks for it." : "Not started.",
+  );
+  if (st && phase === "ready") {
+    line = h(
+      "span",
+      { class: "sub" },
+      `On port ${st.port} · loaded in ${((st.readyAt - st.startedAt) / 1000).toFixed(1)} s`,
+      st.speed.predicted
+        ? ` · on average ${st.speed.predicted} tok/s writing, ${st.speed.prompt} tok/s reading`
+        : "",
+      st.speed.busy ? ` · ${st.speed.busy} answering` : "",
+    );
+  } else if (st && phase === "loading") {
+    line = h("span", { class: "sub" }, `Loading for ${Math.round((Date.now() - st.startedAt) / 1000)} s…`);
+  } else if (st && phase === "failed") line = h("span", { class: "error" }, st.error);
+  return h(
+    "div",
+    { id: "live" },
+    h(
+      "div",
+      { class: "row" },
+      h("span", { class: `pill ${phase}` }, h("span", { class: `dot ${phase}` }), label[phase] ?? phase),
+      h("span", { class: "grow" }),
+      up
+        ? h("button", { onclick: () => act(() => post("run-stop", { id: run.id })) }, icon("stop"), "Stop")
+        : h(
+            "button",
+            {
+              class: "go",
+              disabled: run.missing,
+              onclick: () => act(() => post("run-start", { id: run.id })),
+            },
+            icon("play"),
+            "Start",
+          ),
+    ),
+    h("div", { class: "status-line" }, line),
+  );
+}
+
+function optionField(run: RunView, o: Option) {
+  const v = run.options[o.key];
+  const save = (value: unknown) => {
+    const options: Record<string, unknown> = { ...run.options, [o.key]: value };
+    void update(run, { options });
+  };
+  if (o.kind === "switch") {
+    return h(
+      "label",
+      { class: "switch", title: o.flag },
+      h("input", {
+        type: "checkbox",
+        "data-f": `o-${o.key}`,
+        checked: v === true,
+        onchange: (e: Event) => save((e.target as HTMLInputElement).checked),
+      }),
+      h("span", null, o.label, h("small", null, o.help)),
+    );
+  }
+  let input: HTMLElement;
+  if (o.kind === "choice") {
+    input = h(
+      "select",
+      { "data-f": `o-${o.key}`, onchange: (e: Event) => save((e.target as HTMLSelectElement).value) },
+      h("option", { value: "" }, `default (${o.placeholder ?? "llama.cpp's"})`),
+      ...o.choices!.map((c) => h("option", { value: c, selected: v === c }, c)),
+    );
+  } else {
+    input = h("input", {
+      type: "text",
+      inputmode: o.kind === "number" ? "decimal" : undefined,
+      "data-f": `o-${o.key}`,
+      class: o.kind === "text" ? "mono" : undefined,
+      value: v ?? "",
+      placeholder: o.placeholder ?? "",
+      onchange: (e: Event) => save((e.target as HTMLInputElement).value.trim()),
+    });
+  }
+  return h(
+    "label",
+    { class: "field", title: o.flag },
+    h("span", null, o.label),
+    input,
+    o.help ? h("small", null, o.help) : null,
+  );
+}
+
+const blankEnv = new Map<string, number>(); // rows added but not filled in yet, per run
+
+function envEditor(run: RunView) {
+  const saved = Object.entries(run.env);
+  const blanks = blankEnv.get(run.id) ?? 0;
+  const rows: [string, string][] = [
+    ...saved,
+    ...Array.from({ length: blanks }, (): [string, string] => ["", ""]),
+  ];
+  const collect = () => {
+    const env: Record<string, string> = {};
+    document.querySelectorAll<HTMLDivElement>(".env-row").forEach((row) => {
+      const [k, v] = row.querySelectorAll("input");
+      if (k.value.trim()) env[k.value.trim()] = v.value;
+    });
+    // rows still without a name stay on screen
+    blankEnv.set(
+      run.id,
+      [...document.querySelectorAll<HTMLDivElement>(".env-row")].filter(
+        (r) => !r.querySelector("input")!.value.trim(),
+      ).length,
+    );
+    void update(run, { env });
+  };
+  return h(
+    "div",
+    null,
+    ...rows.map(([k, v], i) =>
+      h(
+        "div",
+        { class: "env-row" },
+        h("input", {
+          type: "text",
+          class: "mono",
+          "data-f": `env-k-${i}`,
+          value: k,
+          placeholder: "NAME",
+          onchange: collect,
+        }),
+        h("input", {
+          type: "text",
+          class: "mono",
+          "data-f": `env-v-${i}`,
+          value: v,
+          placeholder: "value",
+          onchange: collect,
+        }),
+        h(
+          "button",
+          {
+            class: "ghost small",
+            title: "Remove",
+            onclick: () => {
+              if (!k) {
+                blankEnv.set(run.id, Math.max(0, blanks - 1));
+                renderMain();
+              } else {
+                const env = { ...run.env };
+                delete env[k];
+                void update(run, { env });
+              }
+            },
+          },
+          icon("trash"),
+        ),
+      ),
+    ),
+    h(
+      "button",
+      {
+        class: "small",
+        onclick: () => {
+          blankEnv.set(run.id, blanks + 1);
+          renderMain();
+          document.querySelector<HTMLInputElement>(`[data-f="env-k-${rows.length}"]`)?.focus();
+        },
+      },
+      icon("plus"),
+      "Add a variable",
+    ),
+  );
+}
+
+function sw(label: string, help: string, checked: boolean, f: string, onchange: (on: boolean) => void) {
+  return h(
+    "label",
+    { class: "switch" },
+    h("input", {
+      type: "checkbox",
+      "data-f": f,
+      checked,
+      onchange: (e: Event) => onchange((e.target as HTMLInputElement).checked),
+    }),
+    h("span", null, label, help ? h("small", null, help) : null),
+  );
+}
+
+function runView(run: RunView) {
+  const s = state!;
+  const model = s.models.find((m) => m.path === run.model);
+  const models = s.models.filter((m) => m.kind === "model");
+  const mmprojs = s.models.filter((m) => m.kind === "mmproj");
+  const adapters = s.models.filter((m) => m.kind === "adapter");
+  const near = new Set(model?.mmproj ?? []);
+  mmprojs.sort((a, b) => Number(near.has(b.path)) - Number(near.has(a.path)));
+
+  const groups = [...new Set(OPTIONS.map((o) => o.group))];
+  const up = phaseOf(run) === "loading" || phaseOf(run) === "ready";
+
+  return h(
+    "div",
+    null,
+    h(
+      "div",
+      { class: "head" },
+      h("input", {
+        type: "text",
+        class: "title",
+        "data-f": "name",
+        value: run.name,
+        title: "The run's name: the model id pi and opencode ask for",
+        onchange: (e: Event) => update(run, { name: (e.target as HTMLInputElement).value }),
+      }),
+      h(
+        "button",
+        {
+          class: "ghost",
+          title: "Duplicate: the same run under another name",
+          onclick: () => duplicate(run),
+        },
+        icon("dup"),
+        "Duplicate",
+      ),
+      h(
+        "button",
+        {
+          class: "ghost danger",
+          title: "Delete this run (the model file stays)",
+          onclick: () => {
+            if (!confirm(`Delete the run "${run.name}"? The model file stays where it is.`)) return;
+            void act(() => post("run-delete", { id: run.id })).then(() => go({ kind: "home" }));
+          },
+        },
+        icon("trash"),
+      ),
+    ),
+    liveView(run),
+    up ? h("p", { class: "note" }, "Changes apply the next time it starts.") : null,
+
+    h("h2", null, "Model"),
+    h(
+      "div",
+      { class: "grid two" },
+      h(
+        "label",
+        { class: "field" },
+        h("span", null, "Model file"),
+        h(
+          "select",
+          {
+            "data-f": "model",
+            onchange: (e: Event) => update(run, { model: (e.target as HTMLSelectElement).value }),
+          },
+          run.missing
+            ? h("option", { value: run.model, selected: true }, `missing: ${shortPath(run.model)}`)
+            : null,
+          ...models.map((m) =>
+            h("option", { value: m.path, selected: m.path === run.model }, `${stem(m.file)} · ${GB(m.size)}`),
+          ),
+        ),
+      ),
+      h(
+        "label",
+        { class: "field" },
+        h("span", null, "Vision (mmproj)"),
+        h(
+          "select",
+          {
+            "data-f": "mmproj",
+            onchange: (e: Event) => update(run, { mmproj: (e.target as HTMLSelectElement).value }),
+          },
+          h("option", { value: "" }, "none"),
+          ...mmprojs.map((m) =>
+            h(
+              "option",
+              { value: m.path, selected: m.path === run.mmproj },
+              `${near.has(m.path) ? "" : "elsewhere: "}${m.file} (${m.title})`,
+            ),
+          ),
+        ),
+      ),
+      h(
+        "label",
+        { class: "field" },
+        h("span", null, "llama.cpp build"),
+        h(
+          "select",
+          {
+            "data-f": "binary",
+            onchange: (e: Event) => update(run, { binary: (e.target as HTMLSelectElement).value }),
+          },
+          h("option", { value: "" }, `default: ${shortPath(s.defaultBinary)}`),
+          ...s.binaries.map((b) =>
+            h(
+              "option",
+              { value: b.path, selected: b.path === run.binary },
+              `${shortPath(b.path)} — ${b.version}`,
+            ),
+          ),
+          run.binary && !s.binaries.some((b) => b.path === run.binary)
+            ? h("option", { value: run.binary, selected: true }, `${shortPath(run.binary)} (not in Settings)`)
+            : null,
+        ),
+      ),
+    ),
+    adapters.length
+      ? h(
+          "div",
+          { class: "field", style: "margin-top: 10px" },
+          h("span", null, "LoRA adapters"),
+          ...adapters.map((a) =>
+            sw(a.file, shortPath(a.dir), run.loras.includes(a.path), `lora-${a.path}`, (on) =>
+              update(run, { loras: on ? [...run.loras, a.path] : run.loras.filter((l) => l !== a.path) }),
+            ),
+          ),
+        )
+      : null,
+
+    h("h2", null, "Memory use"),
+    memoryView(run),
+
+    ...groups
+      .map((g) => [
+        h("h2", null, g),
+        h("div", { class: "grid" }, ...OPTIONS.filter((o) => o.group === g).map((o) => optionField(run, o))),
+      ])
+      .flat(),
+
+    h("h2", null, "Anything else"),
+    h(
+      "label",
+      { class: "field" },
+      h("span", null, "Extra arguments (as in a shell)"),
+      h("input", {
+        type: "text",
+        class: "mono",
+        "data-f": "extra",
+        value: run.extraArgs,
+        placeholder: "--override-kv tokenizer.ggml.add_bos_token=bool:false",
+        onchange: (e: Event) => update(run, { extraArgs: (e.target as HTMLInputElement).value }),
+      }),
+    ),
+    h("div", { class: "field", style: "margin-top: 10px" }, h("span", null, "Environment"), envEditor(run)),
+
+    h("h2", null, "When it runs"),
+    h(
+      "div",
+      { class: "grid two" },
+      sw(
+        "Start on request",
+        "When pi or opencode asks for it through the gateway",
+        run.onDemand,
+        "onDemand",
+        (on) => update(run, { onDemand: on }),
+      ),
+      sw(
+        "Exclusive",
+        "Stops the other runs when it starts (big models that don't fit together)",
+        run.exclusive,
+        "exclusive",
+        (on) => update(run, { exclusive: on }),
+      ),
+    ),
+
+    h("h2", null, "pi and opencode"),
+    h(
+      "div",
+      { class: "grid two" },
+      sw("In pi", `As ${s.settings.providerId}/${run.name}`, run.clients.pi, "c-pi", (on) =>
+        update(run, { clients: { pi: on } }),
+      ),
+      sw("In opencode", `As ${s.settings.providerId}/${run.name}`, run.clients.opencode, "c-opencode", (on) =>
+        update(run, { clients: { opencode: on } }),
+      ),
+      sw(
+        "Calls tools",
+        "Told to clients (guessed from the chat template)",
+        run.caps.tools,
+        "cap-tools",
+        (on) => update(run, { caps: { tools: on } }),
+      ),
+      sw(
+        "Thinks",
+        "Told to clients (guessed from the chat template)",
+        run.caps.reasoning,
+        "cap-reasoning",
+        (on) => update(run, { caps: { reasoning: on } }),
+      ),
+    ),
+    clientStatus(run),
+
+    h("h2", null, "Command"),
+    h(
+      "div",
+      { class: "command" },
+      h("code", null, run.command),
+      h(
+        "button",
+        { class: "small", title: "Copy", onclick: () => copy(run.command, "Command copied") },
+        icon("copy"),
+      ),
+    ),
+    h(
+      "p",
+      { class: "sub", style: "margin-top: 4px" },
+      "llamatop adds --host, --port and --api-key when it starts it.",
+    ),
+
+    ...(run.status
+      ? [h("h2", null, "Log"), h("pre", { class: "log", id: "log" }, logs.get(run.id)?.text ?? "")]
+      : []),
+  );
+}
+
+// ------------------------------------------------------------------ memory: the estimate, then llama.cpp's own
+
+type FitAnswer = { fit: Fit | null; why: string; busy: string[] };
+/** llama.cpp's answer per run, for the run as it was asked about (its command, environment, what else runs). */
+const fits = new Map<string, { key: string; answer: FitAnswer | null }>();
+let fitTimer: ReturnType<typeof setTimeout> | undefined;
+
+function fitKey(run: RunView) {
+  const live = state!.runs
+    .filter((r) => r.id !== run.id && ["loading", "ready"].includes(phaseOf(r)))
+    .map((r) => r.id);
+  return JSON.stringify([run.command, run.env, run.mmproj, live]);
+}
+
+/** Ask where the run would go, a moment after the form stops changing (it takes about a second). */
+function askFit(run: RunView, key: string) {
+  clearTimeout(fitTimer);
+  fitTimer = setTimeout(async () => {
+    let answer: FitAnswer;
+    try {
+      answer = await post<FitAnswer>("run-fit", { id: run.id });
+    } catch (e) {
+      answer = { fit: null, why: (e as Error).message, busy: [] };
+    }
+    fits.set(run.id, { key, answer });
+    // only the memory part is redrawn: the user may be typing elsewhere
+    const current = state?.runs.find((r) => r.id === run.id);
+    const el = document.getElementById("memory");
+    if (current && el && view.kind === "run" && view.id === run.id) el.replaceWith(memoryView(current));
+  }, 400);
+}
+
+/** A bar of parts on a whole, with its legend. */
+function bar(parts: [string, string, number][], whole: number, over = false) {
+  const pct = (n: number) => `${Math.max(0, Math.min(100, (n / whole) * 100)).toFixed(1)}%`;
+  return [
+    h(
+      "div",
+      { class: `bar${over ? " over" : ""}` },
+      ...parts.map(([k, , n]) => h("span", { class: k, style: `width:${pct(n)}` })),
+    ),
+    h(
+      "p",
+      { class: "legend sub" },
+      ...parts
+        .filter(([, , n]) => n > 0)
+        .map(([k, label, n]) => h("span", null, h("i", { class: k }), `${label} ${mib(n)}`)),
+    ),
+  ];
+}
+
+/**
+ * A run with no context size takes its model's whole context (often 262 144 tokens: gigabytes of KV cache, all
+ * of it in the computer's memory once the card sleeps). Said, with the default one click away.
+ */
+function unsizedNote(run: RunView, modelTokens: number) {
+  const want = Math.min(state!.settings.defaultContext, modelTokens || Infinity);
+  if (run.options.ctx || modelTokens <= want) return null;
+  return h(
+    "div",
+    { class: "note warn row" },
+    h(
+      "span",
+      { class: "grow" },
+      `No context size set: llama.cpp takes the model's full ${tokens(modelTokens)} tokens. pi and opencode work well with far less.`,
+    ),
+    h(
+      "button",
+      { class: "small", onclick: () => update(run, { options: { ...run.options, ctx: want } }) },
+      `Use ${tokens(want)}`,
+    ),
+  );
+}
+
+function memoryView(run: RunView) {
+  const est = run.memory;
+  const MiB = 2 ** 20;
+  const estimate = est
+    ? h(
+        "div",
+        null,
+        h(
+          "p",
+          null,
+          h("b", null, `About ${GB(est.total)}`),
+          h(
+            "span",
+            { class: "sub" },
+            ` from the model's header, for ${tokens(est.tokens)} tokens${run.options.ctx ? "" : " (its full context: none set)"}`,
+          ),
+        ),
+        ...bar(
+          [
+            ["model", "model", est.weights / MiB],
+            ["context", "context", est.kv / MiB],
+            ["vision", "vision", est.mmproj / MiB],
+          ],
+          est.total / MiB,
+        ),
+        unsizedNote(run, est.tokens),
+      )
+    : h("p", { class: "sub" }, "The model file is missing.");
+
+  const had = fits.get(run.id);
+  const key = fitKey(run);
+  if (!run.missing && had?.key !== key) askFit(run, key);
+  const a = had?.answer;
+  let layout: Kid;
+  if (run.missing) layout = null;
+  else if (!a || had?.key !== key)
+    layout = h("p", { class: "sub working" }, "Asking llama.cpp where it would go…");
+  else if (!a.fit) layout = h("p", { class: "sub" }, `${a.why}: only the estimate above.`);
+  else {
+    const f = a.fit;
+    layout = h(
+      "div",
+      null,
+      ...f.devices.flatMap((d) => {
+        const parts: [string, string, number][] = [
+          ["model", "model", d.model],
+          ["context", "context", d.context],
+          ["scratch", "compute", d.compute],
+          ["vision", "vision", f.vision],
+        ];
+        const used = parts.reduce((n, [, , x]) => n + x, 0);
+        return [
+          h(
+            "p",
+            { style: "margin-top: 10px" },
+            h("b", null, `${d.name}: ${mib(used)} of ${mib(d.total)}`),
+            h("span", { class: "sub" }, ` · ${mib(d.free)} free now`),
+          ),
+          ...bar(parts, d.total, used > d.free),
+        ];
+      }),
+      f.devices.length
+        ? null
+        : h("p", { style: "margin-top: 10px" }, "No graphics card: all of it in the computer's memory."),
+      h(
+        "p",
+        { class: "sub", style: "margin-top: 6px" },
+        `Computer's memory: model ${mib(f.host.model)}, context ${mib(f.host.context)}, compute ${mib(f.host.compute)}.`,
+        f.layers
+          ? f.layers.partial
+            ? ` ${f.layers.total} layers on the card, ${f.layers.partial} of them with experts in the computer's memory.`
+            : ` ${f.layers.total} layers on the card.`
+          : f.devices.length
+            ? " All of the model on the card."
+            : "",
+      ),
+      f.changed
+        ? h(
+            "p",
+            { class: "note warn" },
+            "Doesn't fit as asked: llama.cpp's --fit would start it with ",
+            h("code", null, f.fitted),
+            ".",
+          )
+        : null,
+      a.busy.length
+        ? h(
+            "p",
+            { class: "note" },
+            `${a.busy.join(", ")} ${a.busy.length > 1 ? "are" : "is"} loaded: the free memory doesn't count what ${a.busy.length > 1 ? "they hold" : "it holds"}.`,
+          )
+        : null,
+      f.problem ? h("p", { class: "error" }, f.problem) : null,
+    );
+  }
+  return h(
+    "div",
+    { class: "card", id: "memory" },
+    estimate,
+    h("div", { class: "fit" }, h("p", { class: "fit-title" }, "Where llama.cpp would put it"), layout),
+  );
+}
+
+async function duplicate(run: RunView) {
+  try {
+    const { id } = await post<{ id: string }>("run-duplicate", { id: run.id });
+    await refresh(true);
+    go({ kind: "run", id });
+    toast("Duplicated: change what you want to try");
+  } catch (e) {
+    toast((e as Error).message, true);
+  }
+}
+
+// the log of the run shown: read in pieces, kept per run so a redraw doesn't lose it
+const logs = new Map<string, { seq: number; text: string }>();
+let logTimer: ReturnType<typeof setInterval> | undefined;
+function followLog() {
+  clearInterval(logTimer);
+  if (view.kind !== "run" || !document.getElementById("log")) return;
+  const id = view.id;
+  const pull = async () => {
+    const have = logs.get(id) ?? { seq: 0, text: "" };
+    let got;
+    try {
+      got = await get<{ lines: string[]; seq: number }>(
+        `/api/log?id=${encodeURIComponent(id)}&since=${have.seq}`,
+      );
+    } catch {
+      return;
+    }
+    if (got.seq < have.seq) have.text = ""; // started again: a new log
+    if (got.lines.length) have.text = (have.text + got.lines.join("\n") + "\n").slice(-400_000);
+    have.seq = got.seq;
+    logs.set(id, have);
+    const pre = document.getElementById("log");
+    if (!pre) return;
+    const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 30;
+    if (pre.textContent !== have.text) pre.textContent = have.text;
+    if (atEnd) pre.scrollTop = pre.scrollHeight;
+  };
+  void pull();
+  logTimer = setInterval(() => void pull(), 1000);
+}
+
+// ------------------------------------------------------------------ settings
+
+function addRow(
+  placeholder: string,
+  f: string,
+  add: (v: string) => Promise<unknown>,
+  choose?: () => Promise<string | null>,
+) {
+  const input = h("input", { type: "text", class: "mono", "data-f": f, placeholder });
+  const submit = () => {
+    const v = input.value.trim();
+    if (v) void act(() => add(v));
+  };
+  input.addEventListener("keydown", (e) => e.key === "Enter" && submit());
+  return h(
+    "div",
+    { class: "row", style: "margin-top: 8px" },
+    input,
+    h("button", { onclick: submit }, "Add"),
+    choose
+      ? h(
+          "button",
+          {
+            onclick: async () => {
+              const p = await choose();
+              if (p) void act(() => add(p));
+            },
+          },
+          "Choose…",
+        )
+      : null,
+  );
+}
+
+function settingsView() {
+  const s = state!;
+  const gw = s.gateway;
+  const chooseFolder = async () =>
+    (await post<{ path: string | null }>("choose-folder", { title: "A folder with models" })).path;
+  const chooseFile = async () =>
+    (await post<{ path: string | null }>("choose-file", { title: "llama-server, or a llama.cpp checkout" }))
+      .path;
+  return h(
+    "div",
+    null,
+    h("h1", null, "Settings"),
+
+    h("h2", null, "Model folders"),
+    h(
+      "div",
+      { class: "card list" },
+      ...s.commonFolders.map((f) =>
+        h(
+          "div",
+          { class: "line" },
+          icon("folder"),
+          h("span", { class: "grow mono" }, shortPath(f)),
+          h("span", { class: "sub" }, "usual place"),
+        ),
+      ),
+      ...s.settings.folders.map((f) =>
+        h(
+          "div",
+          { class: "line" },
+          icon("folder"),
+          h("span", { class: "grow mono" }, shortPath(f)),
+          h(
+            "button",
+            {
+              class: "ghost small",
+              title: "Stop looking here",
+              onclick: () => act(() => post("folder-remove", { path: f })),
+            },
+            icon("trash"),
+          ),
+        ),
+      ),
+    ),
+    h("p", { class: "sub", style: "margin-top: 6px" }, "Each folder is looked through four levels deep."),
+    addRow("~/dev/models", "add-folder", (path) => post("folder-add", { path }), chooseFolder),
+
+    h("h2", null, "llama.cpp builds"),
+    h(
+      "div",
+      { class: "card list" },
+      ...(s.binaries.length
+        ? s.binaries.map((b) =>
+            h(
+              "div",
+              { class: "line" },
+              h("input", {
+                type: "radio",
+                name: "default-binary",
+                title: "The build runs use unless they say otherwise",
+                checked: (s.settings.defaultBinary || s.defaultBinary) === b.path,
+                onchange: () => act(() => post("settings", { defaultBinary: b.path })),
+              }),
+              h(
+                "span",
+                { class: "grow" },
+                h("div", { class: "mono" }, shortPath(b.path)),
+                h(
+                  "div",
+                  { class: b.ok ? "sub" : "sub error" },
+                  `${b.version}${b.fromPath ? " · on the PATH" : ""}`,
+                ),
+              ),
+              b.fromPath
+                ? null
+                : h(
+                    "button",
+                    {
+                      class: "ghost small",
+                      title: "Forget this build",
+                      onclick: () => act(() => post("binary-remove", { path: b.path })),
+                    },
+                    icon("trash"),
+                  ),
+            ),
+          )
+        : [h("div", { class: "line sub" }, "No llama-server on the PATH: add a build.")]),
+    ),
+    h(
+      "p",
+      { class: "sub", style: "margin-top: 6px" },
+      "A llama-server file, or a llama.cpp checkout (its build/bin/llama-server). The selected one is the default.",
+    ),
+    addRow("~/dev/lab/llama.cpp", "add-binary", (path) => post("binary-add", { path }), chooseFile),
+
+    h("h2", null, "Gateway"),
+    h(
+      "div",
+      { class: "card" },
+      gw.error ? h("p", { class: "note warn", style: "margin-top: 0" }, gw.error) : null,
+      h(
+        "div",
+        { class: "grid two" },
+        h(
+          "label",
+          { class: "field" },
+          h("span", null, "Port"),
+          h("input", {
+            type: "text",
+            inputmode: "numeric",
+            "data-f": "port",
+            value: s.settings.gatewayPort,
+            onchange: (e: Event) =>
+              act(() => post("settings", { gatewayPort: Number((e.target as HTMLInputElement).value) })),
+          }),
+          h("small", null, "pi and opencode connect here; changing it means writing their configs again."),
+        ),
+        h(
+          "div",
+          { class: "field" },
+          h("span", null, "Address"),
+          h(
+            "div",
+            { class: "row" },
+            h("code", { class: "mono grow selectable" }, gw.url),
+            h("button", { class: "small", onclick: () => copy(gw.url) }, icon("copy")),
+          ),
+        ),
+        h(
+          "div",
+          { class: "field" },
+          h("span", null, "API key"),
+          h(
+            "div",
+            { class: "row" },
+            h("code", { class: "mono grow" }, `${gw.key.slice(0, 4)}…${gw.key.slice(-4)}`),
+            h(
+              "button",
+              { class: "small", title: "Copy", onclick: () => copy(gw.key, "Key copied") },
+              icon("copy"),
+            ),
+            h(
+              "button",
+              {
+                class: "small",
+                onclick: () => {
+                  if (
+                    confirm(
+                      "Make a new key? pi and opencode stop working until their configs are written again.",
+                    )
+                  )
+                    void act(() => post("settings", { newGatewayKey: true }), "New key made");
+                },
+              },
+              "New key",
+            ),
+          ),
+        ),
+      ),
+    ),
+
+    h("h2", null, "pi and opencode"),
+    h(
+      "div",
+      { class: "card" },
+      h(
+        "div",
+        { class: "grid two" },
+        h(
+          "label",
+          { class: "field" },
+          h("span", null, "Provider id"),
+          h("input", {
+            type: "text",
+            class: "mono",
+            "data-f": "provider",
+            value: s.settings.providerId,
+            onchange: (e: Event) =>
+              act(() => post("settings", { providerId: (e.target as HTMLInputElement).value })),
+          }),
+          h("small", null, "Models show up as <provider>/<run name>. llamatop writes only this provider."),
+        ),
+        h("span", null),
+        ...(["pi", "opencode"] as const).map((c) =>
+          h(
+            "label",
+            { class: "field" },
+            h("span", null, `${c}'s config`),
+            h("input", {
+              type: "text",
+              class: "mono",
+              "data-f": `path-${c}`,
+              value: s.settings.configPaths[c],
+              placeholder: shortPath(s.configPaths[c]),
+              onchange: (e: Event) =>
+                act(() => post("settings", { configPaths: { [c]: (e.target as HTMLInputElement).value } })),
+            }),
+          ),
+        ),
+      ),
+      h(
+        "p",
+        { style: "margin-top: 12px" },
+        h("button", { onclick: () => go({ kind: "clients" }) }, icon("file"), "Their configs…"),
+      ),
+    ),
+
+    h("h2", null, "New runs"),
+    h(
+      "label",
+      { class: "field", style: "max-width: 240px" },
+      h("span", null, "Context size"),
+      h("input", {
+        type: "text",
+        inputmode: "numeric",
+        "data-f": "default-context",
+        value: s.settings.defaultContext,
+        onchange: (e: Event) =>
+          act(() => post("settings", { defaultContext: Number((e.target as HTMLInputElement).value) })),
+      }),
+      h(
+        "small",
+        null,
+        "Tokens a new run starts with (less when its model was trained on less). Runs already made keep theirs.",
+      ),
+    ),
+
+    cardsSettings(),
+
+    h("h2", null, "Look"),
+    h(
+      "label",
+      { class: "field", style: "max-width: 240px" },
+      h("span", null, "Theme"),
+      h(
+        "select",
+        {
+          "data-f": "theme",
+          onchange: (e: Event) =>
+            act(() => post("settings", { theme: (e.target as HTMLSelectElement).value })),
+        },
+        ...(["auto", "light", "dark"] as const).map((t) =>
+          h("option", { value: t, selected: s.settings.theme === t }, t === "auto" ? "as the system" : t),
+        ),
+      ),
+    ),
+
+    h("h2", null, "About"),
+    h(
+      "p",
+      { class: "sub" },
+      `llamatop ${s.version}. Runs llama.cpp's llama-server; never downloads anything.`,
+    ),
+  );
+}
+
+/** "Allow…" was clicked: the script it runs is shown, waiting for "Run it". */
+let allowShown = false;
+
+/** Settings → Graphics cards: kept awake while a model runs (src/awake.ts). */
+function cardsSettings() {
+  const s = state!;
+  const { list, holding, error } = s.cards;
+  if (!list.length) return null; // no card that powers down when idle: nothing to keep awake
+  const on = s.settings.keepCardsAwake;
+  const allowed = list.every((c) => c.writable || c.control === "on");
+  return h(
+    "div",
+    null,
+    h("h2", null, "Graphics cards"),
+    h(
+      "div",
+      { class: "card" },
+      sw(
+        "Keep them awake while a model runs",
+        "A card that powers down when idle first copies what it holds (the model) into the computer's memory, and back on the next request: a slow answer, and when memory is short, programs are killed to make room.",
+        on,
+        "keep-awake",
+        (v) => act(() => post("settings", { keepCardsAwake: v })),
+      ),
+      h(
+        "div",
+        { class: "list", style: "margin-top: 10px" },
+        ...list.map((c) =>
+          h(
+            "div",
+            { class: "line" },
+            h("span", { class: "grow mono" }, `${c.vendor} ${c.address}`),
+            h(
+              "span",
+              { class: "sub" },
+              `${c.screen ? "screen · " : ""}${c.control === "on" ? "kept awake" : c.status === "suspended" ? "powered down" : "powers down when idle"}`,
+            ),
+          ),
+        ),
+      ),
+      on && !allowed && !allowShown
+        ? h(
+            "p",
+            { class: "note warn row" },
+            h(
+              "span",
+              { class: "grow" },
+              "llamatop may not change their power saving yet: allowing it adds a udev rule that hands it over (asks for your password, once).",
+            ),
+            h(
+              "button",
+              { "data-f": "cards-allow", onclick: () => ((allowShown = true), renderMain()) },
+              "Allow…",
+            ),
+          )
+        : null,
+      on && !allowed && allowShown
+        ? h(
+            "div",
+            { class: "note warn" },
+            h(
+              "p",
+              { style: "margin: 0 0 8px" },
+              "Allowing runs this as root (your system asks for your password). Nothing else:",
+            ),
+            h("pre", { class: "log", style: "height: auto" }, s.cards.allowScript),
+            h(
+              "p",
+              { class: "sub", style: "margin: 8px 0" },
+              "It writes a udev rule that, at every start, hands each graphics card's power/control file to you, and hands them over now. Undo it by deleting that file.",
+            ),
+            h(
+              "div",
+              { class: "row" },
+              h(
+                "button",
+                {
+                  class: "go",
+                  "data-f": "cards-allow-run",
+                  onclick: () =>
+                    act(async () => {
+                      await post("cards-allow");
+                      allowShown = false;
+                    }, "Allowed"),
+                },
+                "Run it…",
+              ),
+              h("button", { onclick: () => ((allowShown = false), renderMain()) }, "Cancel"),
+            ),
+          )
+        : null,
+      error && allowed ? h("p", { class: "note warn" }, error) : null,
+      on && holding ? h("p", { class: "note" }, "Kept awake now: a model is running.") : null,
+    ),
+  );
+}
+
+// ------------------------------------------------------------------ pi and opencode: written as runs change
+
+/** Under a run's switches: where it is listed now, or why it couldn't be. */
+function clientStatus(run: RunView) {
+  const s = state!;
+  const lines = (["pi", "opencode"] as const)
+    .filter((c) => run.clients[c])
+    .map((c) => {
+      const st = s.clients[c];
+      if (st.error) return h("p", { class: "error" }, `${c}: ${st.error}`);
+      return h(
+        "p",
+        { class: "sub" },
+        `In ${c}'s ${shortPath(st.path)}: pick ${s.settings.providerId}/${run.name} there.`,
+      );
+    });
+  return h(
+    "div",
+    { style: "margin-top: 8px" },
+    ...(lines.length
+      ? lines
+      : [
+          h(
+            "p",
+            { class: "sub" },
+            "Turned on, a run is written into that tool's config at once, and kept up to date.",
+          ),
+        ]),
+    h(
+      "p",
+      { style: "margin-top: 8px" },
+      h("button", { class: "small", onclick: () => go({ kind: "clients" }) }, icon("file"), "Their configs…"),
+    ),
+  );
+}
+
+function clientsView() {
+  const s = state!;
+  return h(
+    "div",
+    null,
+    h("h1", null, "pi and opencode"),
+    h(
+      "p",
+      { class: "sub", style: "margin: 4px 0 6px" },
+      `Each gets a provider "${s.settings.providerId}" pointing at the gateway, listing the runs turned on for it, written as soon as runs change. Nothing else in the file is touched; the file as it was before llamatop first changed it is kept as <file>.llamatop-backup.`,
+    ),
+    ...(["pi", "opencode"] as const).map((c) => clientView(c)),
+  );
+}
+
+function clientView(c: "pi" | "opencode") {
+  const st = state!.clients[c];
+  return h(
+    "div",
+    null,
+    h("h2", null, c),
+    h(
+      "div",
+      { class: "card" },
+      h("p", { class: "mono" }, shortPath(st.path || state!.configPaths[c])),
+      h(
+        "p",
+        { class: "sub", style: "margin-top: 4px" },
+        st.listed.length
+          ? `Lists ${st.listed.join(", ")}.`
+          : "No run is turned on for it: llamatop's provider isn't in it.",
+      ),
+      st.error ? h("p", { class: "note warn" }, st.error) : null,
+      ...st.others.map((o) =>
+        h(
+          "div",
+          { class: "note warn row" },
+          h(
+            "span",
+            { class: "grow" },
+            `Your provider "${o.id}" also points at the gateway's port, with models of its own${o.models.length ? ` (${o.models.slice(0, 4).join(", ")}${o.models.length > 4 ? "…" : ""})` : ""}. They reach llamatop only if a run has the same name.`,
+          ),
+          h(
+            "button",
+            {
+              class: "small",
+              onclick: () => {
+                if (
+                  confirm(
+                    `Remove the provider "${o.id}" from ${shortPath(st.path)}? The file before llamatop's first change is kept as a backup.`,
+                  )
+                )
+                  void act(
+                    () => post("client-remove-provider", { client: c, id: o.id }),
+                    `"${o.id}" removed`,
+                  );
+              },
+            },
+            "Remove it",
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+void refresh(true);

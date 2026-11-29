@@ -1,0 +1,190 @@
+// The gateway: one OpenAI-compatible address (127.0.0.1:9931 by default) for every run, so pi and opencode
+// need one provider whatever runs exist. A request names its run in the body's "model" (the run's name); the
+// gateway hands it to that run's llama-server, with the run's own key, and streams the answer back as it comes
+// (server-sent events included). A run that isn't started is started first when it's marked "start on
+// request" (src/core.ts ensure). GET /v1/models lists the runs.
+//
+// Who may use it: requests addressed to 127.0.0.1 / localhost on its port only (no DNS rebinding from a web
+// page), carrying the gateway's key (Authorization: Bearer, written into pi's and opencode's configs). No
+// CORS headers: a web page can't read its answers either.
+
+import { timingSafeEqual } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { Readable } from "node:stream";
+import type { Running } from "./processes.ts";
+
+export interface GatewayRuns {
+  /** The runs' names, and whether each is up (for /v1/models). */
+  list(): { name: string; ready: boolean; context: number }[];
+  /** The running server for `name`, started if need be; throws a GatewayError when it can't be had. */
+  ensure(name: string): Promise<Running>;
+  /** The one run up, when a request names none (GET /props, /slots…). */
+  only(): Running | null;
+  used(name: string): void;
+}
+
+export class GatewayError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const HOSTS = ["127.0.0.1", "localhost", "[::1]"];
+const BODY_LIMIT = 256 << 20; // images and long prompts, base64: big, but not unbounded
+/** Headers not passed on: hop-by-hop ones, the client's key (each run has its own), and the host. */
+const DROP = new Set([
+  "host",
+  "connection",
+  "keep-alive",
+  "transfer-encoding",
+  "upgrade",
+  "authorization",
+  "x-api-key",
+  "content-length",
+  "proxy-connection",
+]);
+
+function readBody(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let n = 0;
+    req.on("data", (c: Buffer) => {
+      n += c.length;
+      if (n > BODY_LIMIT) {
+        reject(new GatewayError(413, "request too large"));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+const same = (a: string, b: string) => {
+  const x = Buffer.from(a),
+    y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+
+/** The key a client sent: `Authorization: Bearer <key>` (OpenAI's way) or `x-api-key`. */
+function sentKey(req: IncomingMessage): string {
+  const auth = req.headers.authorization ?? "";
+  if (/^bearer /i.test(auth)) return auth.slice(7).trim();
+  const x = req.headers["x-api-key"];
+  return typeof x === "string" ? x : "";
+}
+
+function error(res: ServerResponse, status: number, message: string) {
+  if (res.headersSent) return res.destroy();
+  res.writeHead(status, { "content-type": "application/json" });
+  // OpenAI's error shape: clients show `message`
+  res.end(JSON.stringify({ error: { message, type: "llamatop", code: status } }));
+}
+
+export interface Gateway {
+  port: number;
+  close(): Promise<void>;
+}
+
+export async function startGateway(
+  runs: GatewayRuns,
+  opts: { port: number; key: () => string },
+): Promise<Gateway> {
+  let port = opts.port;
+
+  async function answer(req: IncomingMessage, res: ServerResponse) {
+    const host = req.headers.host ?? "";
+    if (!HOSTS.some((h) => host === `${h}:${port}`)) return error(res, 403, "refused (address)");
+    if (req.headers.origin) return error(res, 403, "refused (web pages may not use llamatop)");
+    const key = opts.key();
+    if (key && !same(sentKey(req), key))
+      return error(res, 401, "wrong or missing API key (see llamatop's Settings)");
+
+    const url = new URL(req.url ?? "/", "http://x");
+    const path = url.pathname;
+    if (req.method === "GET" && (path === "/v1/models" || path === "/models")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          object: "list",
+          data: runs.list().map((r) => ({
+            id: r.name,
+            object: "model",
+            owned_by: "llamatop",
+            created: 0,
+            meta: { ready: r.ready, n_ctx: r.context },
+          })),
+        }),
+      );
+    }
+    if (req.method === "GET" && path === "/health") {
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end('{"status":"ok"}');
+    }
+
+    const body = req.method === "GET" || req.method === "HEAD" ? Buffer.alloc(0) : await readBody(req);
+    let name = url.searchParams.get("model") ?? "";
+    if (!name && body.length && (req.headers["content-type"] ?? "").includes("json")) {
+      try {
+        const m = (JSON.parse(body.toString("utf8")) as { model?: unknown }).model;
+        if (typeof m === "string") name = m;
+      } catch {
+        /* not JSON after all: the run's server will say so */
+      }
+    }
+    let target: Running | null;
+    if (name) target = await runs.ensure(name);
+    else {
+      target = runs.only();
+      if (!target) throw new GatewayError(400, 'say which run in "model" (several or none are running)');
+    }
+    runs.used(target.name);
+
+    const headers = new Headers();
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (DROP.has(k) || v === undefined) continue;
+      headers.set(k, Array.isArray(v) ? v.join(", ") : v);
+    }
+    headers.set("authorization", `Bearer ${target.key}`);
+    const abort = new AbortController();
+    res.on("close", () => abort.abort()); // the client went away: stop generating
+    const upstream = await fetch(`http://127.0.0.1:${target.port}${path}${url.search}`, {
+      method: req.method,
+      headers,
+      body: body.length ? new Uint8Array(body) : undefined,
+      signal: abort.signal,
+    });
+    const out: Record<string, string> = {};
+    upstream.headers.forEach((v, k) => {
+      if (!DROP.has(k) && k !== "content-encoding") out[k] = v;
+    });
+    res.writeHead(upstream.status, out);
+    if (!upstream.body) return res.end();
+    const stream = Readable.fromWeb(upstream.body as import("node:stream/web").ReadableStream);
+    stream.on("error", () => res.destroy());
+    stream.pipe(res);
+  }
+
+  const server: Server = createServer((req, res) => {
+    answer(req, res).catch((e: Error) => {
+      if (e.name === "AbortError") return res.destroy();
+      error(res, e instanceof GatewayError ? e.status : 502, e.message);
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(opts.port, "127.0.0.1", () => resolve());
+  });
+  const a = server.address();
+  port = typeof a === "object" && a ? a.port : opts.port;
+  return {
+    port,
+    close: () =>
+      new Promise((r) => {
+        server.close(() => r());
+        server.closeAllConnections();
+      }),
+  };
+}

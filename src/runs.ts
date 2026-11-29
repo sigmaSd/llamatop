@@ -1,0 +1,398 @@
+// Runs: what the user starts. A run is a model plus everything that changes how it behaves — the llama.cpp
+// binary, its flags, its environment — under a name, which is also the model id pi and opencode see (through
+// the gateway, src/gateway.ts). The same model can be in many runs (another context size, another build…).
+// This file holds what a run is, the flags the window offers as a form, and how a run becomes a command line.
+// Stored in runs.json (src/core.ts).
+
+export interface Run {
+  id: string;
+  /** The model id clients ask for (llama-server's --alias): letters, digits, . _ - : and /. */
+  name: string;
+  model: string;
+  /** An mmproj file, or "" for none. */
+  mmproj: string;
+  /** LoRA adapters, applied at full strength. */
+  loras: string[];
+  /** The llama-server to run; "" for the default one (Settings). */
+  binary: string;
+  /** The form's flags, by key (OPTIONS): only those set are passed. */
+  options: Record<string, string | number | boolean>;
+  /** Anything else, as typed after the command (quotes understood). */
+  extraArgs: string;
+  env: Record<string, string>;
+  /** Started by the gateway when a client asks for it. */
+  onDemand: boolean;
+  /** Stops the other runs first (two big models don't fit together). */
+  exclusive: boolean;
+  /** Listed in pi's / opencode's configuration (src/clients.ts). */
+  clients: { pi: boolean; opencode: boolean };
+  /** What clients are told it can do (guessed from the chat template when the run is made). */
+  caps: { tools: boolean; reasoning: boolean };
+}
+
+/** A flag the form offers. `choices` for a list; `kind` says how it's typed and passed. */
+export interface Option {
+  key: string;
+  flag: string;
+  label: string;
+  help: string;
+  kind: "number" | "text" | "choice" | "switch";
+  choices?: string[];
+  /** Shown greyed in an empty field: what llama-server does without the flag. */
+  placeholder?: string;
+  group: "Memory" | "Speed" | "Chat" | "Sampling";
+}
+
+const CACHE = ["f16", "bf16", "f32", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl", "f8_e4m3"];
+
+/** The flags worth a field (from llama-server --help, build 12823, November 2026); the rest go in extra args. */
+export const OPTIONS: Option[] = [
+  {
+    key: "ctx",
+    flag: "-c",
+    label: "Context size",
+    help: "Tokens of context; 0 or empty: the model's own",
+    kind: "number",
+    placeholder: "model's",
+    group: "Memory",
+  },
+  {
+    key: "ngl",
+    flag: "-ngl",
+    label: "GPU layers",
+    help: "A number, auto or all",
+    kind: "text",
+    placeholder: "auto",
+    group: "Memory",
+  },
+  {
+    key: "fit",
+    flag: "--fit",
+    label: "Fit to memory",
+    help: "Lower unset options until the model fits",
+    kind: "choice",
+    choices: ["on", "off"],
+    placeholder: "on",
+    group: "Memory",
+  },
+  {
+    key: "cacheK",
+    flag: "-ctk",
+    label: "K cache type",
+    help: "Quantized: less memory, a little less precise",
+    kind: "choice",
+    choices: CACHE,
+    placeholder: "f16",
+    group: "Memory",
+  },
+  {
+    key: "cacheV",
+    flag: "-ctv",
+    label: "V cache type",
+    help: "Quantized V needs flash attention",
+    kind: "choice",
+    choices: CACHE,
+    placeholder: "f16",
+    group: "Memory",
+  },
+  {
+    key: "cpuMoe",
+    flag: "-ncmoe",
+    label: "MoE layers on CPU",
+    help: "Keep the experts of the first N layers in RAM",
+    kind: "number",
+    group: "Memory",
+  },
+  {
+    key: "swaFull",
+    flag: "--swa-full",
+    label: "Full SWA cache",
+    help: "Sliding-window layers keep every token (more memory)",
+    kind: "switch",
+    group: "Memory",
+  },
+  {
+    key: "mlock",
+    flag: "--mlock",
+    label: "Lock in RAM",
+    help: "Never swap the model out",
+    kind: "switch",
+    group: "Memory",
+  },
+  {
+    key: "flashAttn",
+    flag: "-fa",
+    label: "Flash attention",
+    help: "",
+    kind: "choice",
+    choices: ["auto", "on", "off"],
+    placeholder: "auto",
+    group: "Speed",
+  },
+  {
+    key: "threads",
+    flag: "-t",
+    label: "Threads",
+    help: "CPU threads while generating",
+    kind: "number",
+    placeholder: "auto",
+    group: "Speed",
+  },
+  {
+    key: "batch",
+    flag: "-b",
+    label: "Batch",
+    help: "Logical batch size",
+    kind: "number",
+    placeholder: "2048",
+    group: "Speed",
+  },
+  {
+    key: "ubatch",
+    flag: "-ub",
+    label: "Micro-batch",
+    help: "Physical batch size",
+    kind: "number",
+    placeholder: "512",
+    group: "Speed",
+  },
+  {
+    key: "parallel",
+    flag: "-np",
+    label: "Slots",
+    help: "Requests served at once (the context is shared)",
+    kind: "number",
+    placeholder: "auto",
+    group: "Speed",
+  },
+  {
+    key: "splitMode",
+    flag: "-sm",
+    label: "Split mode",
+    help: "Across several GPUs",
+    kind: "choice",
+    choices: ["layer", "row", "tensor", "none"],
+    placeholder: "layer",
+    group: "Speed",
+  },
+  {
+    key: "cacheReuse",
+    flag: "--cache-reuse",
+    label: "Cache reuse",
+    help: "Reuse prompt cache chunks of at least N tokens",
+    kind: "number",
+    group: "Speed",
+  },
+  {
+    key: "jinja",
+    flag: "--jinja",
+    label: "Jinja template",
+    help: "Needed for tool calls",
+    kind: "choice",
+    choices: ["on", "off"],
+    placeholder: "on",
+    group: "Chat",
+  },
+  {
+    key: "reasoning",
+    flag: "-rea",
+    label: "Reasoning",
+    help: "Thinking on, off, or as the template says",
+    kind: "choice",
+    choices: ["auto", "on", "off"],
+    placeholder: "auto",
+    group: "Chat",
+  },
+  {
+    key: "reasoningBudget",
+    flag: "--reasoning-budget",
+    label: "Thinking budget",
+    help: "Tokens; -1 unlimited, 0 none",
+    kind: "number",
+    placeholder: "-1",
+    group: "Chat",
+  },
+  {
+    key: "reasoningEffort",
+    flag: "--reasoning-effort",
+    label: "Reasoning effort",
+    help: "Passed to the chat template",
+    kind: "choice",
+    choices: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    placeholder: "template's",
+    group: "Chat",
+  },
+  {
+    key: "templateKwargs",
+    flag: "--chat-template-kwargs",
+    label: "Template arguments",
+    help: 'JSON, e.g. {"enable_thinking":false}',
+    kind: "text",
+    group: "Chat",
+  },
+  {
+    key: "temp",
+    flag: "--temp",
+    label: "Temperature",
+    help: "",
+    kind: "number",
+    placeholder: "0.8",
+    group: "Sampling",
+  },
+  {
+    key: "topP",
+    flag: "--top-p",
+    label: "Top-p",
+    help: "",
+    kind: "number",
+    placeholder: "0.95",
+    group: "Sampling",
+  },
+  {
+    key: "topK",
+    flag: "--top-k",
+    label: "Top-k",
+    help: "",
+    kind: "number",
+    placeholder: "40",
+    group: "Sampling",
+  },
+  {
+    key: "minP",
+    flag: "--min-p",
+    label: "Min-p",
+    help: "",
+    kind: "number",
+    placeholder: "0.05",
+    group: "Sampling",
+  },
+  {
+    key: "repeatPenalty",
+    flag: "--repeat-penalty",
+    label: "Repeat penalty",
+    help: "",
+    kind: "number",
+    placeholder: "1.0",
+    group: "Sampling",
+  },
+];
+
+const BY_KEY = new Map(OPTIONS.map((o) => [o.key, o]));
+
+/** A run's name as a model id: what's typed, cleaned to what clients and URLs take. */
+export function cleanName(name: string): string {
+  return name
+    .trim()
+    .replace(/\s+/g, "-")
+    .replace(/[^\w.:/-]/g, "")
+    .slice(0, 120);
+}
+
+/** A name for a new run of `file`: its file name without .gguf and split suffix. */
+export function nameFor(file: string, taken: Set<string>): string {
+  const base = cleanName(
+    file
+      .split("/")
+      .at(-1)!
+      .replace(/-\d{5}-of-\d{5}\.gguf$/i, "")
+      .replace(/\.gguf$/i, ""),
+  );
+  let name = base,
+    n = 2;
+  while (taken.has(name)) name = `${base}-${n++}`;
+  return name;
+}
+
+/** Split a typed argument line the way a shell would (quotes, backslashes), without running one. */
+export function splitArgs(line: string): string[] {
+  const out: string[] = [];
+  let cur = "",
+    quote = "",
+    any = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) {
+      if (c === quote) quote = "";
+      else if (c === "\\" && quote === '"' && i + 1 < line.length) cur += line[++i];
+      else cur += c;
+    } else if (c === '"' || c === "'") {
+      quote = c;
+      any = true;
+    } else if (c === "\\" && i + 1 < line.length) {
+      cur += line[++i];
+      any = true;
+    } else if (/\s/.test(c)) {
+      if (cur || any) out.push(cur);
+      cur = "";
+      any = false;
+    } else cur += c;
+  }
+  if (quote) throw new Error(`Extra arguments: a ${quote} is not closed`);
+  if (cur || any) out.push(cur);
+  return out;
+}
+
+/** Quote an argument for showing a command (and pasting it in a shell). */
+export function quote(arg: string): string {
+  return /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
+}
+
+/** The flags of a run, in the form's order, then the extra ones. */
+export function runArgs(run: Run): string[] {
+  const args = ["-m", run.model];
+  if (run.mmproj) args.push("--mmproj", run.mmproj);
+  for (const l of run.loras) args.push("--lora", l);
+  args.push("-a", run.name);
+  for (const o of OPTIONS) {
+    const v = run.options[o.key];
+    if (v === undefined || v === "" || v === false) continue;
+    if (o.kind === "switch") args.push(o.flag);
+    else if (o.key === "jinja") args.push(v === "off" ? "--no-jinja" : "--jinja");
+    else args.push(o.flag, String(v));
+  }
+  args.push(...splitArgs(run.extraArgs));
+  return args;
+}
+
+/** Where the server listens and how it's reached: added by the process manager, never typed by the user. */
+export function serverArgs(port: number, apiKey: string): string[] {
+  return ["--host", "127.0.0.1", "--port", String(port), "--api-key", apiKey, "--no-webui", "--metrics"];
+}
+
+/** The command line as it is shown (and can be copied): environment, binary, flags. */
+export function commandLine(run: Run, binary: string): string {
+  const env = Object.entries(run.env).map(([k, v]) => `${k}=${quote(v)}`);
+  return [...env, quote(binary), ...runArgs(run).map(quote)].join(" ");
+}
+
+/** A run's options as stored: only known keys, of the right type, empty ones dropped. */
+export function cleanOptions(input: Record<string, unknown>): Run["options"] {
+  const out: Run["options"] = {};
+  for (const [k, v] of Object.entries(input)) {
+    const o = BY_KEY.get(k);
+    if (!o || v === undefined || v === null || v === "" || v === false) continue;
+    if (o.kind === "switch") out[k] = true;
+    else if (o.kind === "number") {
+      const n = Number(v);
+      if (!Number.isFinite(n)) throw new Error(`${o.label}: not a number`);
+      out[k] = n;
+    } else if (o.kind === "choice") {
+      if (!o.choices!.includes(String(v))) throw new Error(`${o.label}: not one of ${o.choices!.join(", ")}`);
+      out[k] = String(v);
+    } else out[k] = String(v).trim();
+  }
+  return out;
+}
+
+/** Environment variable names a shell would take. */
+export function cleanEnv(input: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(input)) {
+    const key = k.trim();
+    if (!key) continue;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key))
+      throw new Error(`Environment: "${key}" is not a variable name`);
+    out[key] = String(v ?? "");
+  }
+  return out;
+}

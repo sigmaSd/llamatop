@@ -1,0 +1,181 @@
+// The gateway end to end, with tests/fake-llama-server.mjs standing in for llama.cpp: runs started on request,
+// requests routed by "model", streams passed through, the exclusive rule, and every process stopped at the end.
+
+import { FAKE_SERVER, fakeModel, scratch } from "./_env.ts";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "vite-plus/test";
+import { Core } from "../src/core.ts";
+import { Processes } from "../src/processes.ts";
+
+async function setup(name: string) {
+  const dir = scratch(name);
+  const models = join(dir, "models");
+  fakeModel(join(models, "Alpha-Q4_K_M.gguf"));
+  fakeModel(join(models, "Beta-Q8_0.gguf"));
+  // the gateway on a free port (0), the fake llama-server as the default build
+  const state = join(dir, "state");
+  mkdirSync(state);
+  writeFileSync(
+    join(state, "settings.json"),
+    JSON.stringify({
+      folders: [models],
+      gatewayPort: 0,
+      gatewayKey: "gw-key",
+      defaultBinary: FAKE_SERVER,
+      configPaths: { pi: join(dir, "pi", "models.json"), opencode: join(dir, "opencode.json") },
+    }),
+  );
+  const fresh = new Core(state);
+  await fresh.init();
+  const alpha = fresh.createRun(fresh.models.find((m) => m.file.startsWith("Alpha"))!.path);
+  const beta = fresh.createRun(fresh.models.find((m) => m.file.startsWith("Beta"))!.path);
+  const url = fresh.gatewayUrl();
+  const ask = (body: unknown, key = "gw-key") =>
+    fetch(`${url}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+      body: JSON.stringify(body),
+    });
+  return { core: fresh, alpha, beta, url, ask, dir };
+}
+
+test("gateway: the runs are listed, and only with the key", async () => {
+  const { core, url } = await setup("gw-list");
+  try {
+    const none = await fetch(`${url}/models`);
+    expect(none.status).toBe(401);
+    const r = await fetch(`${url}/models`, { headers: { authorization: "Bearer gw-key" } });
+    const list = (await r.json()) as { data: { id: string }[] };
+    expect(list.data.map((m) => m.id)).toEqual(["Alpha-Q4_K_M", "Beta-Q8_0"]);
+    // a web page can't use it, even with the key
+    const page = await fetch(`${url}/models`, {
+      headers: { authorization: "Bearer gw-key", origin: "https://evil.example" },
+    });
+    expect(page.status).toBe(403);
+  } finally {
+    await core.stop();
+  }
+});
+
+test("gateway: a request starts its run, reaches it with the run's flags and env, and streams back", async () => {
+  const { core, alpha, ask } = await setup("gw-route");
+  try {
+    core.updateRun(alpha.id, { options: { ctx: 4096 }, env: { FAKE_TAG: "hello" } });
+    const r = await ask({ model: "Alpha-Q4_K_M", messages: [{ role: "user", content: "hi" }] });
+    expect(r.status).toBe(200);
+    const body = (await r.json()) as { model: string; args: string[]; env: string; got: string };
+    expect(body.model).toBe("Alpha-Q4_K_M");
+    expect(body.args).toContain("4096");
+    expect(body.env).toBe("hello");
+    expect(body.got).toBe("hi");
+    expect(core.processes.get(alpha.id)?.phase).toBe("ready");
+    // its speed, from /metrics (read every 3 s)
+    await new Promise((r) => setTimeout(r, 3500));
+    expect(core.processes.get(alpha.id)?.speed).toEqual({ prompt: 1383.8, predicted: 29.6, busy: 1 });
+
+    const s = await ask({ model: "Alpha-Q4_K_M", stream: true, messages: [] });
+    expect(s.headers.get("content-type")).toContain("text/event-stream");
+    const text = await s.text();
+    expect(text).toContain('"part":1');
+    expect(text).toContain("[DONE]");
+  } finally {
+    await core.stop();
+  }
+});
+
+test("gateway: unknown runs and runs not started on request say so", async () => {
+  const { core, beta, ask } = await setup("gw-errors");
+  try {
+    const unknown = await ask({ model: "nope" });
+    expect(unknown.status).toBe(404);
+    expect(((await unknown.json()) as { error: { message: string } }).error.message).toMatch(/no run named/);
+    core.updateRun(beta.id, { onDemand: false });
+    const off = await ask({ model: "Beta-Q8_0" });
+    expect(off.status).toBe(503);
+    expect(core.processes.get(beta.id)).toBeUndefined();
+  } finally {
+    await core.stop();
+  }
+});
+
+test.skipIf(process.platform !== "linux")(
+  "processes: servers a crashed llamatop left running are stopped at the next start",
+  async () => {
+    const { core, alpha } = await setup("gw-reap");
+    const left = await core.startRun(alpha.id);
+    // a crash: nothing stops it, the next llamatop finds it in pids.json (and only by its key)
+    const next = new Processes(join(core.dir, "pids.json"), () => {});
+    expect(next.reap()).toBe(1);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(() => process.kill(left.pid, 0)).toThrow();
+    await core.stop();
+  },
+);
+
+test("gateway: an exclusive run stops the others; a server that fails to load says why", async () => {
+  const { core, alpha, beta, ask } = await setup("gw-exclusive");
+  try {
+    await core.startRun(alpha.id);
+    core.updateRun(beta.id, { exclusive: true });
+    expect((await ask({ model: "Beta-Q8_0" })).status).toBe(200);
+    expect(core.processes.get(alpha.id)?.phase).toBe("stopped");
+    expect(core.processes.get(beta.id)?.phase).toBe("ready");
+
+    core.updateRun(alpha.id, { env: { FAKE_FAIL: "1" } });
+    await expect(core.startRun(alpha.id)).rejects.toThrow(/failed to load model/);
+    expect(core.processes.get(beta.id)?.phase).toBe("stopped"); // starting anything stops the exclusive one
+  } finally {
+    await core.stop();
+  }
+  expect(core.processes.live()).toEqual([]);
+});
+
+test("clients: a run turned on is in pi's config at once, and the config follows every change", async () => {
+  const { core, alpha, dir } = await setup("clients-sync");
+  const pi = join(dir, "pi", "models.json");
+  type Pi = {
+    providers: Record<
+      string,
+      { baseUrl: string; apiKey: string; models: { id: string; contextWindow?: number }[] }
+    >;
+  };
+  const read = () => JSON.parse(readFileSync(pi, "utf8")) as Pi;
+  try {
+    expect(existsSync(pi)).toBe(false); // nothing turned on: nothing written
+    core.updateRun(alpha.id, { clients: { pi: true } });
+    expect(read().providers.llamatop).toMatchObject({ baseUrl: core.gatewayUrl(), apiKey: "gw-key" });
+    expect(read().providers.llamatop.models.map((m) => m.id)).toEqual(["Alpha-Q4_K_M"]);
+    expect(existsSync(join(dir, "opencode.json"))).toBe(false); // not turned on there
+    expect(core.clients.pi).toMatchObject({ listed: ["Alpha-Q4_K_M"], error: "" });
+
+    core.updateRun(alpha.id, { name: "alpha-8k", options: { ctx: 8192 } });
+    expect(read().providers.llamatop.models).toMatchObject([{ id: "alpha-8k", contextWindow: 8192 }]);
+
+    // a renamed provider leaves nothing behind under the old name
+    await core.setSettings({ providerId: "local" });
+    expect(Object.keys(read().providers)).toEqual(["local"]);
+
+    await core.deleteRun(alpha.id);
+    expect(read().providers).toEqual({});
+  } finally {
+    await core.stop();
+  }
+});
+
+test("runs: a new run gets the default context (32K), or its model's own when that is smaller", async () => {
+  const { core, alpha, dir } = await setup("default-context");
+  try {
+    expect(alpha.options.ctx).toBe(8192); // the fake models were trained on 8192
+    fakeModel(join(dir, "models", "Long-Q4_K_M.gguf"), { "llama.context_length": 262144 });
+    await core.scan();
+    const long = core.createRun(core.models.find((m) => m.file.startsWith("Long"))!.path);
+    expect(long.options.ctx).toBe(32768);
+    await core.setSettings({ defaultContext: 65536 });
+    expect(core.duplicateRun(long.id).options.ctx).toBe(32768); // a copy keeps its own
+    expect(core.createRun(long.model).options.ctx).toBe(65536);
+    await expect(core.setSettings({ defaultContext: 10 })).rejects.toThrow(/512 or more/);
+  } finally {
+    await core.stop();
+  }
+});

@@ -1,0 +1,73 @@
+#!/usr/bin/env node
+// A stand-in for llama-server in the tests: takes the flags llamatop passes (--port, --api-key, -a), says
+// "loading" (503 on /health) for a moment, then answers /v1/chat/completions with the alias it was given and
+// the arguments it got — streamed as server-sent events when asked. FAKE_FAIL=1 makes it quit while loading.
+
+import { createServer } from "node:http";
+
+const args = process.argv.slice(2);
+if (args.includes("--version")) {
+  console.error("version: 9.9.9-fake (build 4242, commit abcdef1)\nbuilt with a test for testing");
+  process.exit(0);
+}
+const arg = (name) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+const port = Number(arg("--port"));
+const key = arg("--api-key");
+const alias = arg("-a");
+const started = Date.now();
+console.log(`fake llama-server for ${alias} on ${port}`);
+if (process.env.FAKE_FAIL) {
+  setTimeout(() => {
+    console.error("error: failed to load model (fake)");
+    process.exit(1);
+  }, 100);
+}
+
+createServer((req, res) => {
+  if (req.headers.authorization !== `Bearer ${key}`) {
+    res.writeHead(401);
+    return res.end("{}");
+  }
+  if (req.url === "/health") {
+    const ready = Date.now() - started > 300;
+    res.writeHead(ready ? 200 : 503, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ status: ready ? "ok" : "loading model" }));
+  }
+  if (req.url === "/metrics") {
+    res.writeHead(200);
+    // as llama-server build 12823 writes them (the per-interval *_tokens_seconds are 0 between requests)
+    return res.end(
+      "# HELP llamacpp:prompt_tokens_total Number of prompt tokens processed.\n" +
+        "llamacpp:prompt_tokens_total 17110\nllamacpp:prompt_seconds_total 12.3643\n" +
+        "llamacpp:tokens_predicted_total 573\nllamacpp:tokens_predicted_seconds_total 19.384\n" +
+        "llamacpp:prompt_tokens_seconds 0\nllamacpp:predicted_tokens_seconds 0\nllamacpp:requests_processing 1\n",
+    );
+  }
+  let body = "";
+  req.on("data", (c) => (body += c));
+  req.on("end", () => {
+    const json = body ? JSON.parse(body) : {};
+    const answer = {
+      model: alias,
+      args,
+      env: process.env.FAKE_TAG ?? "",
+      got: json.messages?.[0]?.content ?? "",
+    };
+    if (json.stream) {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(`data: ${JSON.stringify({ part: 1, ...answer })}\n\n`);
+      setTimeout(() => {
+        res.write(`data: ${JSON.stringify({ part: 2 })}\n\n`);
+        res.end("data: [DONE]\n\n");
+      }, 50);
+    } else {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(answer));
+    }
+  });
+}).listen(port, "127.0.0.1");
+
+process.on("SIGTERM", () => process.exit(0));

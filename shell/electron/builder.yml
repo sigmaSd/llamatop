@@ -1,0 +1,61 @@
+# Packaging llamatop (`vp run dist`, after `vp build` and `vp pack`): electron-builder, into dist/packages/.
+# The package holds Electron, the bundled main process (dist/app/), the built window (app/ui/dist/) and the
+# icon — no node_modules: everything is bundled. llama.cpp is not in it: llamatop runs the builds it finds.
+# Only the Linux AppImage has been built so far (November 2026).
+
+appId: io.github.sigmasd.llamatop
+productName: llamatop
+copyright: Copyright © 2026 Bedis Nbiba
+directories:
+  output: dist/packages
+files:
+  - dist/app/**
+  - app/ui/dist/**
+  - app/icon.png
+  - package.json
+  - "!**/node_modules/**"
+asar: true
+
+linux:
+  target: [AppImage, deb, rpm]
+  category: Development
+  icon: app/icon.png
+  executableName: llamatop
+  maintainer: Bedis Nbiba
+  synopsis: Run your GGUF models with llama.cpp, each with its own settings
+  description: Finds your GGUF models, starts them with llama.cpp in runs of their own (model, build, flags), and hands them to pi or opencode through one local address.
+  syncDesktopName: true # the window belongs to llamatop.desktop (package.json desktopName)
+  desktop:
+    entry:
+      Name: llamatop
+      Comment: Run your GGUF models with llama.cpp
+      Keywords: llama;llm;gguf;model;ai;
+appImage:
+  artifactName: llamatop-${version}-${arch}.AppImage
+# the current AppImage runtime (libfuse 3 built in), as in Tandem: the old default needs FUSE 2, gone from Fedora
+toolsets:
+  appimage: "1.0.3"
+deb:
+  artifactName: llamatop_${version}_${arch}.deb
+rpm:
+  artifactName: llamatop-${version}.${arch}.rpm
+  # no /usr/lib/.build-id links: every Electron app ships the same binaries, so two of them installed with
+  # dnf conflict ("file /usr/lib/.build-id/… conflicts with file from package …")
+  fpm: ["--rpm-rpmbuild-define", "_build_id_links none"]
+
+win:
+  target: nsis
+  icon: app/icon.png
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  artifactName: llamatop-${version}-setup.exe
+
+mac:
+  target: [dmg, zip]
+  category: public.app-category.developer-tools
+  icon: app/icon.png
+
+# Automatic updates: none until the owner picks where versions are published (electron-app-stack's
+# releases.md); the app never looks.
