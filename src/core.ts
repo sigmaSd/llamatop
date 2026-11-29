@@ -27,7 +27,7 @@ import {
   withoutProvider,
   writeConfig,
 } from "./clients.ts";
-import { type Fit, Fitter } from "./fit.ts";
+import { type Fit, Fitter, withBlocks } from "./fit.ts";
 import { type Gateway, GatewayError, startGateway } from "./gateway.ts";
 import { commonFolders, memoryEstimate, type ModelFile, ModelFinder } from "./models.ts";
 import { launchKey, Processes, type Running } from "./processes.ts";
@@ -558,7 +558,7 @@ export class Core {
     this.#fitLive = now;
     try {
       return {
-        fit: await this.#fitter.fit(run, this.binaryFor(run)),
+        fit: withBlocks(await this.#fitter.fit(run, this.binaryFor(run)), this.#loopedLayers(run)),
         why: "",
         busy: live.map((p) => p.name),
         self,
@@ -568,6 +568,11 @@ export class Core {
     }
   }
   #fitLive = "";
+  /** A looped model's layers in its file (0: not looped), for withBlocks. */
+  #loopedLayers(run: { model: string }) {
+    const m = this.model(run.model);
+    return m?.looped ? m.layers : 0;
+  }
 
   async stopRun(id: string) {
     await this.processes.stop(this.run(id).id);

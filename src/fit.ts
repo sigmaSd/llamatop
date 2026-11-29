@@ -20,8 +20,9 @@ export interface Fit {
   devices: { name: string; total: number; free: number; model: number; context: number; compute: number }[];
   /** What would be in the computer's memory. */
   host: { model: number; context: number; compute: number };
-  /** Layers on the cards, and how many of those keep their experts in the computer's memory; null: as asked. */
-  layers: { total: number; partial: number } | null;
+  /** Layers on the cards, and how many of those keep their experts in the computer's memory; null: as asked.
+   * `passes`: a looped model's count as llama.cpp gives it, each pass through the loop a layer (withBlocks). */
+  layers: { total: number; partial: number; passes?: number } | null;
   /** The mmproj file's size: on the card besides the above (unless --no-mmproj-offload). */
   vision: number;
   /** The options llama.cpp would use (what it printed, e.g. "-c 262144 -ngl -1"). */
@@ -175,7 +176,7 @@ function layerList(ns: number[]): string {
 }
 
 /** An -ot list (llama.cpp's "pattern=buffer,…", one entry per layer) in words, by where it puts them. */
-function overridesInWords(list: string): string[] {
+function overridesInWords(list: string, blocks = Infinity): string[] {
   const where = new Map<string, { whole: number[]; part: number[] }>();
   const other: string[] = [];
   for (const entry of list.split(",")) {
@@ -187,6 +188,8 @@ function overridesInWords(list: string): string[] {
       other.push(entry);
       continue;
     }
+    // a looped model's passes past its last layer: llama.cpp names them, no tensor has that name
+    if (+layer[1] >= blocks) continue;
     const at = where.get(buffer) ?? { whole: [], part: [] };
     where.set(buffer, at);
     // all of a layer's experts name up and down together; one alone ("ffn_down.*") is part of them
@@ -208,7 +211,7 @@ function overridesInWords(list: string): string[] {
  * part of layer 22's in the computer's memory" instead of one -ot pattern per layer. What it doesn't know stays as
  * printed.
  */
-export function fittedInWords(fitted: string): string {
+export function fittedInWords(fitted: string, blocks = Infinity): string {
   const words = (fitted.match(/"[^"]*"|\S+/g) ?? []).map((w) => w.replace(/^"(.*)"$/, "$1"));
   const out: string[] = [],
     rest: string[] = [];
@@ -219,15 +222,44 @@ export function fittedInWords(fitted: string): string {
       out.push(`${Number(value).toLocaleString("en-US")} tokens of context`);
       i++;
     } else if (["-ngl", "--gpu-layers", "--n-gpu-layers"].includes(flag) && /^-?\d+$/.test(value ?? "")) {
-      out.push(Number(value) < 0 ? "every layer on the card" : `${value} layers on the card`);
+      out.push(
+        Number(value) < 0 || Number(value) > blocks
+          ? "every layer on the card"
+          : `${value} layers on the card`,
+      );
       i++;
     } else if ((flag === "-ot" || flag === "--override-tensor") && value !== undefined) {
-      out.push(...overridesInWords(value));
+      out.push(...overridesInWords(value, blocks));
       i++;
     } else rest.push(flag);
   }
   if (rest.length) out.push(rest.join(" "));
   return out.join(", ");
+}
+
+/**
+ * A fit for a looped model whose file has `blocks` layers (0: not looped). A looped model (Inkling) runs some of
+ * them more than once,
+ * and llama.cpp counts each pass as a layer: Inkling 2 Mini's 24 make 49 with the output one, and --fit's -ot
+ * patterns for layers 24 to 48 match no tensor. Its words and layer counts are then the file's real layers.
+ */
+export function withBlocks<F extends Omit<Fit, "vision">>(fit: F, blocks: number): F {
+  if (!blocks) return fit;
+  const words = fittedInWords(fit.fitted, blocks);
+  if (!fit.layers || fit.layers.total <= blocks + 1) return { ...fit, fittedWords: words };
+  const ot = /(?:^|\s)(?:-ot|--override-tensor)\s+"?([^"\s]+)/.exec(fit.fitted)?.[1] ?? "";
+  const moved = new Set(
+    ot
+      .split(",")
+      .filter((e) => /=CPU/i.test(e))
+      .map((e) => Number(/blk\\?\.(\d+)/.exec(e)?.[1] ?? NaN))
+      .filter((n) => n < blocks),
+  );
+  return {
+    ...fit,
+    fittedWords: words,
+    layers: { total: Math.min(blocks, fit.layers.total), partial: moved.size, passes: fit.layers.total },
+  };
 }
 
 /** llama-fit-params beside a llama-server (followed through symlinks: chef's exports are links); null: none. */

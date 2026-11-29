@@ -1142,10 +1142,12 @@ function hostView(f: Fit, tokenTable: number): Kid[] {
   const onCards = f.devices.reduce((n, d) => n + d.model, 0);
   const off = f.host.model;
   const whole = onCards + off;
+  // a looped model: its file's layers, and llama.cpp's count with each pass through the loop
+  const passes = f.layers?.passes ? ` (${f.layers.passes} with its loop's passes)` : "";
   const layers = f.layers
     ? f.layers.partial
-      ? ` ${f.layers.total} layers on the card, ${f.layers.partial} of them with experts in the computer's memory.`
-      : ` ${f.layers.total} layers on the card.`
+      ? ` ${f.layers.total} layers on the card${passes}, ${f.layers.partial} of them with experts in the computer's memory.`
+      : ` ${f.layers.total} layers on the card${passes}.`
     : "";
   const rest = `context ${mib(f.host.context)}, compute ${mib(f.host.compute)}`;
   if (!f.devices.length)
@@ -1165,7 +1167,12 @@ function hostView(f: Fit, tokenTable: number): Kid[] {
           : `All of the model on the card.${layers} Computer's memory: ${rest}.`,
       ),
     ];
-  const share = Math.round((off / whole) * 100);
+  // what costs speed: the model in the computer's memory beyond the token table
+  const real = tokenTable > 0 ? Math.max(0, off - tokenTable) : off;
+  const pct = (real / whole) * 100;
+  const share = pct < 1 ? "under 1%" : `${Math.round(pct)}%`;
+  const beside =
+    tokenTable > 0 && off > real ? `, besides the token table (${mib(off - real)}, always there)` : "";
   return [
     h(
       "p",
@@ -1182,7 +1189,7 @@ function hostView(f: Fit, tokenTable: number): Kid[] {
     h(
       "p",
       { class: "note warn" },
-      `${share}% of the model stays in the computer's memory: every word waits on the processor for that part, so it writes much slower than on the card alone.${layers} Computer's memory also holds ${rest}.`,
+      `${mib(real)} of the model (${share}) stays in the computer's memory${beside}: every word waits on the processor for that part, so it writes ${pct >= 5 ? "much " : ""}slower than on the card alone.${layers} Computer's memory also holds ${rest}.`,
     ),
   ];
 }

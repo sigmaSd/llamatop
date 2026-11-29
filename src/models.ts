@@ -26,6 +26,8 @@ export interface ModelFile {
   /** The context length it was trained for (0: not said). */
   contextLength: number;
   layers: number;
+  /** A looped model (Inkling): some layers run loop.count times, and llama.cpp counts each pass as a layer. */
+  looped?: boolean;
   /** KV cache size per token, in elements (K and V), over the layers that see the whole context… */
   kvFull: { k: number; v: number };
   /** …and over the sliding-window layers, which keep only `window` tokens. */
@@ -177,6 +179,7 @@ export function describe(path: string, header: Awaited<ReturnType<typeof readGgu
     quant: quantOf(path, m["general.file_type"]),
     contextLength: num(a("context_length")),
     layers,
+    looped: loop.count > 1,
     kvFull,
     kvSwa,
     window: num(a("attention.sliding_window")),

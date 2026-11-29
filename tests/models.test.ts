@@ -119,6 +119,7 @@ test("models: a looped model's KV cache counts every pass through its loop", asy
   // full attention: layers 5 and 23 once, 11 and 17 three times; windowed: 10 layers once, 10 three times
   expect(m.kvFull).toEqual({ k: 8 * 8 * 128, v: 8 * 8 * 128 });
   expect(m.kvSwa).toEqual({ k: 40 * 8 * 128, v: 40 * 8 * 128 });
+  expect(m.looped).toBe(true);
   // 32768 tokens in f16: 1264 MiB, as llama.cpp counts it (1.2 GB), not 632
   expect(memoryEstimate(m, 32768).kv / 2 ** 20).toBe(1264);
 });

@@ -67,6 +67,24 @@ test("fit: --fit's options in words, an -ot pattern per layer as layer ranges", 
   );
 });
 
+test("fit: a looped model's passes past its file's layers are neither said nor counted", async () => {
+  const { fittedInWords, withBlocks } = await import("../src/fit.ts");
+  const ot = (n: number) => `blk\\.${n}\\.ffn_(up|down|gate_up|gate)_(ch|)exps=CPU`;
+  // Inkling 2 Mini (24 layers, 49 with its loop's passes) with a q8_0 cache: only layer 23's down experts move
+  const fitted = `-c 32768 -ngl 49 -ot "blk\\.23\\.ffn_down.*=CPU,${Array.from({ length: 25 }, (_, i) => ot(24 + i)).join(",")}"`;
+  expect(fittedInWords(fitted, 24)).toBe(
+    "32,768 tokens of context, every layer on the card, part of layer 23's in the computer's memory",
+  );
+  const fit = { ...parseFit(MOVED, fitted), layers: { total: 49, partial: 26 } };
+  expect(withBlocks(fit, 24).layers).toEqual({ total: 24, partial: 1, passes: 49 });
+  // a model that isn't looped: llama.cpp's own counts (its layers and the output one)
+  expect(withBlocks({ ...fit, layers: { total: 49, partial: 29 } }, 48).layers).toEqual({
+    total: 49,
+    partial: 29,
+  });
+  expect(withBlocks(fit, 0)).toBe(fit);
+});
+
 test("fit: only the options llama-fit-params knows are passed, negative values kept", () => {
   const flags = parseHelp(`-m,    --model FNAME                    model path to load
 -c,    --ctx-size N                     size of the prompt context
