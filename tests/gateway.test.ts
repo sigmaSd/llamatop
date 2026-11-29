@@ -200,3 +200,17 @@ test("runs: a new run is listed in pi and opencode when they're installed, never
     await core.stop();
   }
 });
+
+test("runs: dragged into another order, kept in it; an order that isn't of the same runs is refused", async () => {
+  const { core, alpha, beta } = await setup("reorder");
+  try {
+    expect(core.runs.map((r) => r.id)).toEqual([alpha.id, beta.id]);
+    core.reorderRuns([beta.id, alpha.id]);
+    expect(core.runs.map((r) => r.id)).toEqual([beta.id, alpha.id]);
+    expect(new Core(core.dir).runs.map((r) => r.id)).toEqual([beta.id, alpha.id]); // saved
+    expect(() => core.reorderRuns([beta.id])).toThrow(/changed meanwhile/);
+    expect(() => core.reorderRuns([beta.id, beta.id])).toThrow(/changed meanwhile/);
+  } finally {
+    await core.stop();
+  }
+});

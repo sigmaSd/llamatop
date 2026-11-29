@@ -54,6 +54,7 @@ function actions(core: Core): Record<string, (b: Record<string, unknown>) => unk
     "run-duplicate": (b) => ({ id: core.duplicateRun(str(b.id)).id }),
     "run-update": (b) => core.updateRun(str(b.id), (b.patch ?? {}) as Record<string, unknown>),
     "run-delete": (b) => core.deleteRun(str(b.id)),
+    "runs-order": (b) => core.reorderRuns(Array.isArray(b.ids) ? b.ids.map(str) : []),
     // not waited for: loading takes a while, and the window follows it through the change notices
     "run-start": (b) => void core.startRun(str(b.id)).catch(() => {}),
     "run-stop": (b) => core.stopRun(str(b.id)),

@@ -654,3 +654,14 @@ details > summary {
   background: var(--danger);
   color: #fff;
 }
+
+/* the runs, reordered by dragging: where the dragged one would land */
+#side .item.dragging {
+  opacity: 0.45;
+}
+#side .item.drop-before {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+#side .item.drop-after {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}

@@ -473,6 +473,19 @@ export class Core {
     this.#saveRuns();
   }
 
+  /** The runs in the order the user dragged them to (the sidebar's, and pi's and opencode's lists). */
+  reorderRuns(ids: string[]) {
+    const byId = new Map(this.runs.map((r) => [r.id, r]));
+    if (
+      ids.length !== this.runs.length ||
+      new Set(ids).size !== ids.length ||
+      !ids.every((id) => byId.has(id))
+    )
+      throw new UserError("The runs changed meanwhile: try again");
+    this.runs = ids.map((id) => byId.get(id)!);
+    this.#saveRuns();
+  }
+
   async deleteRun(id: string) {
     const run = this.run(id);
     await this.processes.stop(id);

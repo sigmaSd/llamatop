@@ -191,17 +191,71 @@ function phaseOf(run: RunView) {
   return run.status?.phase ?? "stopped";
 }
 
+/** The run being dragged in the sidebar: the sidebar isn't redrawn meanwhile (a redraw would cancel the drag). */
+let draggedRun: string | null = null;
+
+/** Move the run `id` before (or after) the run `target`, and save the order. */
+function moveRun(id: string, target: string, after: boolean) {
+  const ids = state!.runs.map((r) => r.id).filter((x) => x !== id);
+  const at = ids.indexOf(target);
+  if (at < 0) return;
+  ids.splice(after ? at + 1 : at, 0, id);
+  if (ids.join() === state!.runs.map((r) => r.id).join()) return; // dropped where it was
+  void act(() => post("runs-order", { ids }));
+}
+
 function renderSide() {
-  if (!state) return;
+  if (!state || draggedRun) return;
   const side = document.getElementById("side")!;
-  const runs = state.runs.map((run) => {
+  const clearMarks = () =>
+    side
+      .querySelectorAll(".drop-before, .drop-after")
+      .forEach((el) => el.classList.remove("drop-before", "drop-after"));
+  const runs = state.runs.map((run, i) => {
     const model = state!.models.find((m) => m.path === run.model);
+    // where a dragged run would land on this one: before it in its top half, after it in its bottom half
+    const half = (e: DragEvent) => {
+      const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      return e.clientY > r.top + r.height / 2;
+    };
     return h(
       "button",
       {
         class: `item${view.kind === "run" && view.id === run.id ? " on" : ""}`,
         onclick: () => go({ kind: "run", id: run.id }),
-        title: run.status?.error || run.command,
+        title: `${run.status?.error || run.command}\n\nDrag (or Alt+↑/↓) to reorder`,
+        draggable: "true",
+        "data-run": run.id,
+        ondragstart: (e: DragEvent) => {
+          draggedRun = run.id;
+          e.dataTransfer?.setData("text/x-llamatop-run", run.id);
+          if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+          (e.currentTarget as HTMLElement).classList.add("dragging");
+        },
+        ondragover: (e: DragEvent) => {
+          if (!draggedRun || draggedRun === run.id) return;
+          e.preventDefault();
+          const after = half(e);
+          clearMarks();
+          (e.currentTarget as HTMLElement).classList.add(after ? "drop-after" : "drop-before");
+        },
+        ondrop: (e: DragEvent) => {
+          if (!draggedRun || draggedRun === run.id) return;
+          e.preventDefault();
+          const id = draggedRun;
+          draggedRun = null;
+          moveRun(id, run.id, half(e));
+        },
+        ondragend: () => {
+          draggedRun = null;
+          renderSide(); // the redraws held back while dragging
+        },
+        onkeydown: (e: KeyboardEvent) => {
+          if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+          e.preventDefault();
+          const next = state!.runs[i + (e.key === "ArrowUp" ? -1 : 1)];
+          if (next) moveRun(run.id, next.id, e.key === "ArrowDown");
+        },
       },
       h("span", { class: `dot ${phaseOf(run)}` }),
       h(
@@ -246,6 +300,8 @@ function renderSide() {
         ),
       );
     });
+  // a run that had the focus keeps it through the redraw (Alt+arrow moves it again)
+  const focused = (document.activeElement as HTMLElement | null)?.dataset?.run;
   side.replaceChildren(
     h(
       "div",
@@ -272,6 +328,7 @@ function renderSide() {
           ),
         ]),
   );
+  if (focused) side.querySelector<HTMLElement>(`[data-run="${CSS.escape(focused)}"]`)?.focus();
 }
 
 // ------------------------------------------------------------------ the main column
