@@ -700,12 +700,14 @@ function liveView(run: RunView) {
           "Flash attention is off: llama.cpp found no support for it on this card for this model (its log: “Flash Attention not supported, set to disabled”), so attention is slower, more so as a conversation grows.",
         )
       : null,
-    // without it every answer reads the whole cache the slots share: with one slot there's no one else's to read
+    // without it (Vulkan refuses attention over the K/V row lists, ggml-vulkan.cpp supports_op) an answer reads the
+    // shared cache up to its last used cell, so every conversation held in it: with one person, only the side
+    // requests pi and opencode send while they wait. Each slot already gets the whole context (a unified cache)
     st && up && st.warnings?.kvRowsOff && Number(run.options.parallel) !== 1
       ? h(
           "p",
           { class: "note", style: "margin-top: 8px" },
-          "Each answer reads the whole cache its slots share: this llama.cpp build can't yet attend to each conversation's own part on this card. For one person (pi, opencode), Slots 1 (Speed) is faster, and gives that conversation the whole context.",
+          "llama.cpp's Vulkan backend can't yet attend to each conversation's own part of the cache its slots share, so an answer also reads the other conversations in it. For one person (pi, opencode) those are only the side requests sent beside your message, like a title: a small slowdown while they run, which Slots 1 (Speed) avoids.",
         )
       : null,
   );
