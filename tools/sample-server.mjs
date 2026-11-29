@@ -5,6 +5,10 @@
 import { createServer } from "node:http";
 
 const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  console.log("--spec-type none,draft-simple,draft-mtp,ngram-simple   type of speculative decoding");
+  process.exit(0);
+}
 if (args.includes("--version")) {
   console.error("version: 1.1.0-dev (build 13020, commit 9a3f2c1)\nbuilt with GNU 15.2.1 for Linux x86_64");
   process.exit(0);

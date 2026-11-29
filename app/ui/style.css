@@ -373,6 +373,12 @@ main {
   background: var(--card);
   white-space: nowrap;
 }
+.pill.mtp {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+  margin-left: 6px;
+}
 .pill.ready {
   background: var(--ok-soft);
   color: var(--ok);

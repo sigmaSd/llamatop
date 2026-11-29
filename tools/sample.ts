@@ -35,6 +35,7 @@ const qwen = (name: string, layers: number, embedding: number, kv: number): Meta
   "qwen35.attention.head_count_kv": kv,
   "qwen35.attention.key_length": 256,
   "qwen35.full_attention_interval": 4,
+  "qwen35.nextn_predict_layers": 1,
   "tokenizer.chat_template": TEMPLATE_TOOLS_THINKING,
 });
 const projector = (name: string): Meta => ({

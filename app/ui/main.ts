@@ -456,6 +456,9 @@ function liveView(run: RunView) {
     failed: "Failed",
   };
   const up = phase === "loading" || phase === "ready";
+  // guessing ahead, as src/runs.ts runArgs decides it
+  const mtp = run.options.mtp ?? "auto";
+  const guesses = mtp === "on" || (mtp === "auto" && run.mtp);
   let line: Kid = h(
     "span",
     { class: "sub" },
@@ -466,10 +469,6 @@ function liveView(run: RunView) {
       "span",
       { class: "sub" },
       `On port ${st.port} · loaded in ${((st.readyAt - st.startedAt) / 1000).toFixed(1)} s`,
-      // as src/runs.ts runArgs decides it
-      (run.options.mtp ?? "auto") === "on" || ((run.options.mtp ?? "auto") === "auto" && run.mtp)
-        ? " · guessing ahead (MTP)"
-        : "",
       st.speed.predicted
         ? ` · on average ${st.speed.predicted} tok/s writing, ${st.speed.prompt} tok/s reading`
         : "",
@@ -485,6 +484,17 @@ function liveView(run: RunView) {
       "div",
       { class: "row" },
       h("span", { class: `pill ${phase}` }, h("span", { class: `dot ${phase}` }), label[phase] ?? phase),
+      guesses
+        ? h(
+            "span",
+            {
+              class: "pill mtp",
+              title:
+                "Guesses a few words ahead with the model's own layer for it, and checks them at once: about twice as fast (Speed → Guess ahead)",
+            },
+            "MTP",
+          )
+        : null,
       h("span", { class: "grow" }),
       up
         ? h("button", { onclick: () => act(() => post("run-stop", { id: run.id })) }, icon("stop"), "Stop")
@@ -974,6 +984,13 @@ function memoryView(run: RunView) {
           est.total / MiB,
         ),
         unsizedNote(run, est.tokens),
+        (run.options.mtp ?? "auto") === "on" || ((run.options.mtp ?? "auto") === "auto" && run.mtp)
+          ? h(
+              "p",
+              { class: "sub", style: "margin-top: 6px" },
+              "Guessing ahead (MTP) takes some more card memory than shown here: its layer works on the card, with a context of its own.",
+            )
+          : null,
       )
     : h("p", { class: "sub" }, "The model file is missing.");
 
