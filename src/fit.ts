@@ -84,7 +84,8 @@ export function knownArgs(args: string[], flags: Map<string, Arity>): string[] {
 
 const MEMORY_TABLE = "memory breakdown [MiB]";
 const DEVICE_ROW = /\|\s+- (.+?)\s*\|\s*(\d+) = (\d+) \+ \(\s*(\d+) =\s*(\d+) \+\s*(\d+) \+\s*(\d+)\s*\)/;
-const HOST_ROW = /\|\s+- Host\s*\|\s*(\d+) =\s*(\d+) \+\s*(\d+) \+\s*(\d+)/;
+// the computer's memory: "Host", and extra CPU buffer types (CPU_REPACK: weights re-laid out for the processor)
+const HOST_ROW = /\|\s+- (?:Host|CPU\S*)\s*\|\s*(\d+) =\s*(\d+) \+\s*(\d+) \+\s*(\d+)/;
 const LAYERS_ROW = /common_params_fit_impl:\s+- .+?: +(\d+) layers(?: \((\d+) overflowing\))?, +\d+ MiB used/;
 
 /**
@@ -126,7 +127,8 @@ export function parseFit(log: string, printed: string): Omit<Fit, "vision"> {
     }
     const h = HOST_ROW.exec(line);
     if (h) {
-      host = { model: +h[2], context: +h[3], compute: +h[4] };
+      // several rows (Host, CPU_REPACK…) add up
+      host = { model: host.model + +h[2], context: host.context + +h[3], compute: host.compute + +h[4] };
       continue;
     }
     const l = LAYERS_ROW.exec(line);

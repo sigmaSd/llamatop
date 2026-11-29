@@ -105,3 +105,17 @@ test("fit: the margin --fit keeps, what it moved, and the run as asked (the firs
     asked: [{ self: 16332 + 627 + 1467, free: 16343 }],
   });
 });
+
+test("fit: weights re-laid out for the processor (a CPU_REPACK row) count in the computer's memory", () => {
+  // Gemma 4 26B-A4B Q4_0 on the RX 7600 XT, build 12849: 4 GB of it on the CPU although no layer had to move
+  const fit = parseFit(
+    `0.01.034.612 I common_memory_breakdown_print: | memory breakdown [MiB]                 | total    free     self   model   context   compute    unaccounted |
+0.01.034.615 I common_memory_breakdown_print: |   - Vulkan1 (RX 7600 XT (RADV NAVI33)) | 16368 = 16343 + (10659 =  9671 +     851 +     137) +      -10634 |
+0.01.034.616 I common_memory_breakdown_print: |   - Host                               |                    709 =   577 +       0 +     131                |
+0.01.034.616 I common_memory_breakdown_print: |   - CPU_REPACK                         |                   4083 =  4083 +       0 +       0                |
+0.01.110.155 I common_params_fit_impl: will leave 5683 >= 1024 MiB of free device memory, no changes needed`,
+    "-c 65536 -ngl -1",
+  );
+  expect(fit.host).toEqual({ model: 577 + 4083, context: 0, compute: 131 });
+  expect(fit.changed).toBe(false);
+});
