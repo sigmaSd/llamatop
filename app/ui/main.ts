@@ -1272,7 +1272,19 @@ function fitNote(run: RunView, f: Fit, mtp: number): Kid {
       );
     return null;
   }
-  const fitted = h("code", null, f.fitted);
+  // in words (one -ot pattern per layer is unreadable), the options themselves a click away
+  const fitted = f.fittedWords || f.fitted;
+  const copyFitted = h(
+    "button",
+    {
+      class: "small inline",
+      "data-f": "copy-fitted",
+      title: "Copy the options llama.cpp would use",
+      onclick: () => copy(f.fitted, "Options copied"),
+    },
+    icon("copy"),
+    "Options",
+  );
   if (fitsBare && f.margin) {
     const room = Math.max(0, asked[0].free - asked[0].need);
     return h(
@@ -1283,7 +1295,8 @@ function fitNote(run: RunView, f: Fit, mtp: number): Kid {
         { style: "margin: 0" },
         `It fits the card, but not with llama.cpp's ${mib(f.margin)} margin: --fit keeps that much free, so it moves ${mib(f.reduced || f.margin - room)} to the computer's memory (`,
         fitted,
-        ").",
+        "). ",
+        copyFitted,
       ),
       h(
         "p",
@@ -1305,7 +1318,8 @@ function fitNote(run: RunView, f: Fit, mtp: number): Kid {
         ? `Doesn't fit as asked: it needs ${mib(asked[0].need)} of the card's ${mib(asked[0].free)} free${extra ? ` (${extra} included, which llama.cpp's --fit doesn't count)` : ""}. --fit would start it with `
         : "Doesn't fit as asked: llama.cpp's --fit would start it with ",
       fitted,
-      ".",
+      ". ",
+      copyFitted,
     ),
     short
       ? h(

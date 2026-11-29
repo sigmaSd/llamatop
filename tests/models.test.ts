@@ -91,6 +91,38 @@ test("models: the KV cache counts only attention layers, and sliding-window laye
   expect(memoryEstimate(hybrid, 0).tokens).toBe(8192);
 });
 
+test("models: a looped model's KV cache counts every pass through its loop", async () => {
+  const dir = scratch("kv-loop");
+  // Inkling 2 Mini's header: 24 layers, every sixth full attention, the others a 1024-token window; layers 6 to 17
+  // run 3 times
+  const m = describeModel(
+    "i.gguf",
+    await readGguf(
+      fakeModel(join(dir, "i.gguf"), {
+        "general.architecture": "inkling2_loop",
+        "inkling2_loop.block_count": 24,
+        "inkling2_loop.attention.head_count": Array(24).fill(24),
+        "inkling2_loop.attention.head_count_kv": Array(24).fill(8),
+        "inkling2_loop.attention.key_length": 128,
+        "inkling2_loop.attention.value_length": 128,
+        "inkling2_loop.attention.key_length_swa": 128,
+        "inkling2_loop.attention.value_length_swa": 128,
+        "inkling2_loop.attention.sliding_window": 1024,
+        "inkling2_loop.attention.sliding_window_pattern": Array.from({ length: 24 }, (_, i) => i % 6 !== 5),
+        "inkling2_loop.loop.start": 6,
+        "inkling2_loop.loop.end": 18,
+        "inkling2_loop.loop.count": 3,
+      }),
+    ),
+    1000,
+  )!;
+  // full attention: layers 5 and 23 once, 11 and 17 three times; windowed: 10 layers once, 10 three times
+  expect(m.kvFull).toEqual({ k: 8 * 8 * 128, v: 8 * 8 * 128 });
+  expect(m.kvSwa).toEqual({ k: 40 * 8 * 128, v: 40 * 8 * 128 });
+  // 32768 tokens in f16: 1264 MiB, as llama.cpp counts it (1.2 GB), not 632
+  expect(memoryEstimate(m, 32768).kv / 2 ** 20).toBe(1264);
+});
+
 test("models: a model's layers to guess ahead with (MTP) are read from its header", async () => {
   const { describe: describeModel } = await import("../src/models.ts");
   const header = (meta: Record<string, unknown>) =>

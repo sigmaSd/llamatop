@@ -139,6 +139,10 @@ export function describe(path: string, header: Awaited<ReturnType<typeof readGgu
   // every full_attention_interval layers; a sliding-window layer (Gemma) keeps only the window's tokens
   const interval = num(a("full_attention_interval"));
   const pattern = a("attention.sliding_window_pattern");
+  // a looped model (Inkling) runs layers loop.start to loop.end (not included) loop.count times, each pass with a
+  // KV cache of its own: Inkling 2 Mini's 24 layers make 48 passes (llama.cpp: 49 layers, the output one included)
+  const loop = { start: num(a("loop.start")), end: num(a("loop.end")), count: num(a("loop.count")) };
+  const passes = (i: number) => (loop.count > 1 && i >= loop.start && i < loop.end ? loop.count : 1);
   const kvFull = { k: 0, v: 0 },
     kvSwa = { k: 0, v: 0 };
   for (let i = 0; i < layers; i++) {
@@ -150,8 +154,8 @@ export function describe(path: string, header: Awaited<ReturnType<typeof readGgu
       num(a(swa ? "attention.key_length_swa" : "attention.key_length")) || (heads ? embedding / heads : 0);
     const v = num(a(swa ? "attention.value_length_swa" : "attention.value_length")) || k;
     const into = swa ? kvSwa : kvFull;
-    into.k += kvHeads * k;
-    into.v += kvHeads * v;
+    into.k += kvHeads * k * passes(i);
+    into.v += kvHeads * v * passes(i);
   }
   // the layer that guesses ahead is a full attention layer of its own, the last one in the file
   const last = Math.max(0, layers - 1);

@@ -63,5 +63,9 @@ if (need <= TARGET) {
   );
   log.push("0.04.054.744 I common_fit_params: successfully fit params to free device memory");
   console.error(log.join("\n"));
-  console.log(`-c ${ctx} -ngl -1 --n-cpu-moe ${overflowing}`);
+  // as the real one prints it: the last layers' experts in RAM, one -ot pattern each, part of the one before
+  const first = layers - overflowing;
+  const ot = [`blk\\.${first - 1}\\.ffn_down.*=CPU`];
+  for (let i = first; i < layers; i++) ot.push(`blk\\.${i}\\.ffn_(up|down|gate_up|gate)_(ch|)exps=CPU`);
+  console.log(`-c ${ctx} -ngl ${layers + 1} -ot "${ot.join(",")}"`);
 }

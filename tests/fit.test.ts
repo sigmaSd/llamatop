@@ -45,9 +45,26 @@ test("fit: a model --fit had to move, the layout it chose (the last table)", () 
   expect(fit.host).toEqual({ model: 3911, context: 0, compute: 49 });
   expect(fit.layers).toEqual({ total: 49, partial: 29 });
   expect(fit.changed).toBe(true);
+  expect(fit.fittedWords).toBe(
+    "12,288 tokens of context, 49 layers on the card, part of layer 20's in the computer's memory",
+  );
   expect(
     parseFit("0.1 W common_fit_params: failed to fit params to free device memory, abort", "").problem,
   ).toBe("common_fit_params: failed to fit params to free device memory, abort");
+});
+
+test("fit: --fit's options in words, an -ot pattern per layer as layer ranges", async () => {
+  const { fittedInWords } = await import("../src/fit.ts");
+  const ot = (n: number) => `blk\\.${n}\\.ffn_(up|down|gate_up|gate)_(ch|)exps=CPU`;
+  // Inkling 2 Mini on a 16 GB card, as llama-fit-params printed it
+  const inkling = `-c 32768 -ngl 49 -ot "blk\\.22\\.ffn_down.*=CPU,${Array.from({ length: 26 }, (_, i) => ot(23 + i)).join(",")}"`;
+  expect(fittedInWords(inkling)).toBe(
+    "32,768 tokens of context, 49 layers on the card, the experts of layers 23–48 and part of layer 22's in the computer's memory",
+  );
+  expect(fittedInWords("-c 262144 -ngl -1")).toBe("262,144 tokens of context, every layer on the card");
+  expect(fittedInWords(`-ngl 40 -ot "${ot(3)},${ot(5)},${ot(6)},blk\\.9\\.ffn_down.*=Vulkan1" -ts 1,1`)).toBe(
+    "40 layers on the card, the experts of layers 3 and 5–6 in the computer's memory, part of layer 9's on Vulkan1, -ts 1,1",
+  );
 });
 
 test("fit: only the options llama-fit-params knows are passed, negative values kept", () => {

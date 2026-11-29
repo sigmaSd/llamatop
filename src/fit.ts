@@ -26,6 +26,8 @@ export interface Fit {
   vision: number;
   /** The options llama.cpp would use (what it printed, e.g. "-c 262144 -ngl -1"). */
   fitted: string;
+  /** The same in words (fittedInWords). */
+  fittedWords: string;
   /** --fit had to change something to make it fit (the options above say what). */
   changed: boolean;
   /** What llama.cpp said went wrong ("": nothing). */
@@ -149,12 +151,83 @@ export function parseFit(log: string, printed: string): Omit<Fit, "vision"> {
     host,
     layers,
     fitted: printed.trim(),
+    fittedWords: fittedInWords(printed.trim()),
     changed,
     problem: problems.join("\n"),
     margin,
     reduced,
     asked,
   };
+}
+
+/** Layer numbers as ranges: "layer 22", "layers 23–48", "layers 3, 5 and 23–48". */
+function layerList(ns: number[]): string {
+  const sorted = [...new Set(ns)].sort((a, b) => a - b);
+  const ranges: string[] = [];
+  for (let i = 0; i < sorted.length;) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) j++;
+    ranges.push(j > i ? `${sorted[i]}–${sorted[j]}` : `${sorted[i]}`);
+    i = j + 1;
+  }
+  const list = ranges.length > 1 ? `${ranges.slice(0, -1).join(", ")} and ${ranges.at(-1)}` : ranges[0];
+  return `${sorted.length > 1 ? "layers" : "layer"} ${list}`;
+}
+
+/** An -ot list (llama.cpp's "pattern=buffer,…", one entry per layer) in words, by where it puts them. */
+function overridesInWords(list: string): string[] {
+  const where = new Map<string, { whole: number[]; part: number[] }>();
+  const other: string[] = [];
+  for (const entry of list.split(",")) {
+    const eq = entry.lastIndexOf("=");
+    const pattern = entry.slice(0, eq),
+      buffer = entry.slice(eq + 1);
+    const layer = /blk\\?\.(\d+)/.exec(pattern);
+    if (eq < 0 || !layer) {
+      other.push(entry);
+      continue;
+    }
+    const at = where.get(buffer) ?? { whole: [], part: [] };
+    where.set(buffer, at);
+    // all of a layer's experts name up and down together; one alone ("ffn_down.*") is part of them
+    (/up/.test(pattern) && /down/.test(pattern) ? at.whole : at.part).push(+layer[1]);
+  }
+  const out = [...where].map(([buffer, { whole, part }]) => {
+    const what = [
+      whole.length ? `the experts of ${layerList(whole)}` : "",
+      part.length ? `part of ${layerList(part)}'s` : "",
+    ].filter(Boolean);
+    return `${what.join(" and ")} ${/^CPU/i.test(buffer) ? "in the computer's memory" : `on ${buffer}`}`;
+  });
+  if (other.length) out.push(`-ot ${other.join(",")}`);
+  return out;
+}
+
+/**
+ * --fit's options in words: "32,768 tokens of context, 49 layers on the card, the experts of layers 23–48 and
+ * part of layer 22's in the computer's memory" instead of one -ot pattern per layer. What it doesn't know stays as
+ * printed.
+ */
+export function fittedInWords(fitted: string): string {
+  const words = (fitted.match(/"[^"]*"|\S+/g) ?? []).map((w) => w.replace(/^"(.*)"$/, "$1"));
+  const out: string[] = [],
+    rest: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const flag = words[i],
+      value = words[i + 1];
+    if ((flag === "-c" || flag === "--ctx-size") && /^\d+$/.test(value ?? "")) {
+      out.push(`${Number(value).toLocaleString("en-US")} tokens of context`);
+      i++;
+    } else if (["-ngl", "--gpu-layers", "--n-gpu-layers"].includes(flag) && /^-?\d+$/.test(value ?? "")) {
+      out.push(Number(value) < 0 ? "every layer on the card" : `${value} layers on the card`);
+      i++;
+    } else if ((flag === "-ot" || flag === "--override-tensor") && value !== undefined) {
+      out.push(...overridesInWords(value));
+      i++;
+    } else rest.push(flag);
+  }
+  if (rest.length) out.push(rest.join(" "));
+  return out.join(", ");
 }
 
 /** llama-fit-params beside a llama-server (followed through symlinks: chef's exports are links); null: none. */

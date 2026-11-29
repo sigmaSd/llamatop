@@ -32,7 +32,7 @@ export function scratch(name: string) {
 /** A small model file: a GGUF header saying what it is, no weights. */
 export function fakeModel(
   path: string,
-  meta: Record<string, string | number | boolean | string[]> = {},
+  meta: Record<string, string | number | boolean | string[] | number[] | boolean[]> = {},
   tensors = 1,
 ) {
   mkdirSync(dirname(path), { recursive: true });
