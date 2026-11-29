@@ -762,6 +762,8 @@ export class Core {
                 readyAt: p.readyAt,
                 error: p.error,
                 speed: p.speed,
+                last: p.last,
+                warnings: p.warnings,
               }
             : null,
         };

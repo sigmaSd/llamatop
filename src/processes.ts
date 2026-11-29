@@ -26,6 +26,11 @@ export interface Running {
   error: string;
   /** Tokens per second of the last answers, and requests under way (from /metrics). */
   speed: { prompt: number; predicted: number; busy: number };
+  /** The last answer, from the server's log: tokens a second writing and reading its prompt, and how many of
+   * MTP's guesses were kept (null: it doesn't guess). `now`: writing speed of an answer under way (0: none). */
+  last: { writing: number; reading: number; kept: number | null; now: number } | null;
+  /** What the log said that's worth knowing: flash attention turned off by llama.cpp. */
+  warnings: { flashAttnOff: boolean };
 }
 
 const LOG_LINES = 3000;
@@ -70,6 +75,7 @@ class Proc {
   }
 
   #push(line: string) {
+    readLogLine(line, this.info); // the window hears of it with the output (onLine)
     this.lines.push(line);
     this.seq++;
     if (this.lines.length > LOG_LINES) this.lines.splice(0, this.lines.length - LOG_LINES);
@@ -177,6 +183,8 @@ export class Processes {
       readyAt: 0,
       error: "",
       speed: { prompt: 0, predicted: 0, busy: 0 },
+      last: null,
+      warnings: { flashAttnOff: false },
     };
     const proc = new Proc(info, child, () => this.#changed());
     // the key stays out of the log: the log is shown, and may be copied into a bug report
@@ -312,4 +320,46 @@ function lastError(lines: string[]): string {
       return lines[i].trim().slice(0, 300);
   }
   return "";
+}
+
+/**
+ * What a line of llama-server's log says about the run, put into `info`: the last answer's speeds (its
+ * print_timing lines when it ends: "prompt eval time = … tokens per second", "eval time = …", "draft acceptance =
+ * 0.85778 (…)"), the speed of one under way ("n_gen = 100, tg = 19.06 t/s"), and flash attention turned off.
+ * True when something changed.
+ */
+export function readLogLine(line: string, info: Pick<Running, "last" | "warnings">): boolean {
+  const tps = /tokens \(\s*[\d.]+ ms per token,\s*([\d.]+) tokens per second\)/.exec(line);
+  const round = (n: number) => Math.round(n * 10) / 10;
+  if (tps && /\bprompt eval time =/.test(line)) {
+    // the first line of an answer's summary: a new "last answer", its writing speed on the next line
+    info.last = { writing: 0, reading: round(+tps[1]), kept: null, now: 0 };
+    return true;
+  }
+  if (tps && /\|\s+eval time =/.test(line)) {
+    info.last ??= { writing: 0, reading: 0, kept: null, now: 0 };
+    info.last.writing = round(+tps[1]);
+    info.last.now = 0;
+    return true;
+  }
+  const kept = /draft acceptance = ([\d.]+)/.exec(line);
+  if (kept && info.last) {
+    info.last.kept = Math.round(+kept[1] * 100);
+    return true;
+  }
+  const now = /n_gen =\s*\d+, tg =\s*([\d.]+) t\/s/.exec(line);
+  if (now) {
+    info.last ??= { writing: 0, reading: 0, kept: null, now: 0 };
+    info.last.now = round(+now[1]);
+    return true;
+  }
+  if (
+    /Flash Attention/i.test(line) &&
+    /not supported|set to disabled/i.test(line) &&
+    !info.warnings.flashAttnOff
+  ) {
+    info.warnings.flashAttnOff = true;
+    return true;
+  }
+  return false;
 }

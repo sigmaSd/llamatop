@@ -210,8 +210,10 @@ function renderSide() {
           run.missing
             ? "model missing"
             : `${model?.quant ?? ""} · ${run.context ? `${tokens(run.context)} ctx` : ""}`,
-          run.status?.phase === "ready" && run.status.speed.predicted
-            ? ` · ${run.status.speed.predicted} tok/s`
+          // the answer under way, else the last one (what's felt), else the average since it started
+          run.status?.phase === "ready" &&
+            (run.status.last?.now || run.status.last?.writing || run.status.speed.predicted)
+            ? ` · ${run.status.last?.now || run.status.last?.writing || run.status.speed.predicted} tok/s`
             : "",
         ),
       ),
@@ -554,10 +556,19 @@ function liveView(run: RunView) {
       "span",
       { class: "sub" },
       `On port ${st.port} · loaded in ${((st.readyAt - st.startedAt) / 1000).toFixed(1)} s`,
-      st.speed.predicted
-        ? ` · on average ${st.speed.predicted} tok/s writing, ${st.speed.prompt} tok/s reading`
-        : "",
-      st.speed.busy ? ` · ${st.speed.busy} answering` : "",
+      st.last?.now
+        ? ` · writing ${st.last.now} tok/s now`
+        : st.last?.writing
+          ? ` · last answer: ${st.last.writing} tok/s writing, ${st.last.reading} tok/s reading its prompt`
+          : st.speed.predicted
+            ? ` · on average ${st.speed.predicted} tok/s writing, ${st.speed.prompt} tok/s reading`
+            : "",
+      st.last?.kept != null ? ` · MTP kept ${st.last.kept}% of its guesses` : "",
+      st.speed.busy > 1
+        ? ` · ${st.speed.busy} answers at once (each slower)`
+        : st.speed.busy
+          ? " · answering"
+          : "",
     );
   } else if (st && phase === "loading") {
     line = h("span", { class: "sub" }, `Loading for ${Math.round((Date.now() - st.startedAt) / 1000)} s…`);
@@ -595,6 +606,13 @@ function liveView(run: RunView) {
           ),
     ),
     h("div", { class: "status-line" }, line),
+    st && up && st.warnings?.flashAttnOff
+      ? h(
+          "p",
+          { class: "note warn", style: "margin-top: 8px" },
+          "Flash attention is off: llama.cpp turned it off for this run (its log: “Flash Attention … not supported, set to disabled”), so attention is slower, more so as a conversation grows. A quantized V cache is a common reason: try the V cache at f16.",
+        )
+      : null,
   );
 }
 

@@ -43,8 +43,12 @@ const log = [
   "slot launch_slot_: id  0 | task 0 | processing task",
   "slot print_timing: id  0 | task 0 | prompt eval time =    1874.31 ms /  3912 tokens (    0.48 ms per token,  2087.17 tokens per second)",
   "slot print_timing: id  0 | task 0 |        eval time =   11023.66 ms /   412 tokens (   26.76 ms per token,    37.37 tokens per second)",
+  "slot print_timing: id  0 | task 0 | draft acceptance = 0.90123 (  371 accepted /  412 generated), mean len =  3.71",
   "srv  update_slots: all slots are idle",
 ];
+// SAMPLE_FA_OFF=1 (a run's environment): llama.cpp's warning when it turns flash attention off
+if (process.env.SAMPLE_FA_OFF)
+  log.splice(5, 0, "resolve_fused_ops: Flash Attention over K/V rows not supported, set to disabled");
 log.forEach((line, i) => setTimeout(() => console.log(line), 40 * i));
 
 createServer((req, res) => {
