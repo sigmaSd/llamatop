@@ -1100,15 +1100,16 @@ function runView(run: RunView) {
 
 // ------------------------------------------------------------------ memory: the estimate, then llama.cpp's own
 
-type FitAnswer = { fit: Fit | null; why: string; busy: string[] };
+type FitAnswer = { fit: Fit | null; why: string; busy: string[]; self: boolean };
 /** llama.cpp's answer per run, for the run as it was asked about (its command, environment, what else runs). */
 const fits = new Map<string, { key: string; answer: FitAnswer | null }>();
 let fitTimer: ReturnType<typeof setTimeout> | undefined;
 
 function fitKey(run: RunView) {
+  // what holds the cards now, this run included: a start or a stop asks llama.cpp again
   const live = state!.runs
-    .filter((r) => r.id !== run.id && ["loading", "ready"].includes(phaseOf(r)))
-    .map((r) => r.id);
+    .filter((r) => ["loading", "ready", "stopping"].includes(phaseOf(r)))
+    .map((r) => `${r.id}:${phaseOf(r)}`);
   return JSON.stringify([run.command, run.env, run.mmproj, live]);
 }
 
@@ -1120,7 +1121,7 @@ function askFit(run: RunView, key: string) {
     try {
       answer = await post<FitAnswer>("run-fit", { id: run.id });
     } catch (e) {
-      answer = { fit: null, why: (e as Error).message, busy: [] };
+      answer = { fit: null, why: (e as Error).message, busy: [], self: false };
     }
     fits.set(run.id, { key, answer });
     // only the memory part is redrawn: the user may be typing elsewhere
@@ -1366,6 +1367,13 @@ function memoryView(run: RunView) {
         : h("p", { style: "margin-top: 10px" }, "No graphics card: all of it in the computer's memory."),
       ...hostView(f, (est?.tokenTable ?? 0) / MiB),
       fitNote(run, f, (est?.mtp ?? 0) / MiB),
+      a.self
+        ? h(
+            "p",
+            { class: "note" },
+            "This run is running: llama.cpp counts the memory it holds as taken, so this is where it would go next to itself. Stop it to see its own layout.",
+          )
+        : null,
       a.busy.length
         ? h(
             "p",

@@ -543,12 +543,15 @@ export class Core {
    * Where a run would go in memory, as llama.cpp works it out (src/fit.ts); null with the reason when its build
    * has no llama-fit-params. `busy`: other runs are loaded, so the cards' free memory doesn't count what they hold.
    */
-  async fit(id: string): Promise<{ fit: Fit | null; why: string; busy: string[] }> {
+  async fit(id: string): Promise<{ fit: Fit | null; why: string; busy: string[]; self: boolean }> {
     const run = this.run(id);
-    const live = this.processes.live().filter((p) => p.runId !== id);
+    // what holds card memory now: loaded runs, this one included, and ones still stopping
+    const holding = this.processes.all().filter((p) => ["loading", "ready", "stopping"].includes(p.phase));
+    const live = holding.filter((p) => p.runId !== id);
+    const self = holding.some((p) => p.runId === id);
     // what's free on the cards changes as runs start and stop: answers from before don't hold
-    const now = live
-      .map((p) => p.runId)
+    const now = holding
+      .map((p) => `${p.runId}:${p.phase}`)
       .sort()
       .join();
     if (now !== this.#fitLive) this.#fitter.forget();
@@ -558,9 +561,10 @@ export class Core {
         fit: await this.#fitter.fit(run, this.binaryFor(run)),
         why: "",
         busy: live.map((p) => p.name),
+        self,
       };
     } catch (e) {
-      return { fit: null, why: (e as Error).message, busy: [] };
+      return { fit: null, why: (e as Error).message, busy: [], self: false };
     }
   }
   #fitLive = "";
