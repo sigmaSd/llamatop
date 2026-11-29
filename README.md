@@ -18,6 +18,9 @@ are made too, but **untested**: [tell us how they do](https://github.com/sigmaSd
 - **Runs** are what you start: a model plus everything that changes how it behaves: the llama.cpp build, its
   flags (a form for the common ones, a field for the rest), its environment. The same model can be in many runs:
   duplicate one, change the context size or the build, and keep both.
+- **Guesses ahead (MTP)**: a model with the layer for it (Qwen 3.5, 3.8) guesses a few words ahead and checks
+  them at once, about twice the writing speed, turned on by itself when your llama.cpp build can (or on/off per
+  run).
 - **Will it fit?** Before you start a run, llama.cpp itself (`llama-fit-params`, beside `llama-server` in its
   builds) says what each graphics card would hold, what stays in the computer's memory, and what `--fit` would
   change to make it fit.

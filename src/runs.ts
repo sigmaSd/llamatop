@@ -130,6 +130,16 @@ export const OPTIONS: Option[] = [
     group: "Speed",
   },
   {
+    key: "mtp",
+    flag: "--spec-type",
+    label: "Guess ahead (MTP)",
+    help: "A model with the layer for it guesses a few words and checks them at once: about twice as fast, a little more card memory. Auto: when the model and the build can",
+    kind: "choice",
+    choices: ["auto", "on", "off"],
+    placeholder: "auto",
+    group: "Speed",
+  },
+  {
     key: "threads",
     flag: "-t",
     label: "Threads",
@@ -338,7 +348,12 @@ export function quote(arg: string): string {
 }
 
 /** The flags of a run, in the form's order, then the extra ones. */
-export function runArgs(run: Run): string[] {
+/** What llamatop knows besides the run: the model has a layer to guess ahead with, and the build can use it. */
+export interface Can {
+  mtp?: boolean;
+}
+
+export function runArgs(run: Run, can: Can = {}): string[] {
   const args = ["-m", run.model];
   if (run.mmproj) args.push("--mmproj", run.mmproj);
   for (const l of run.loras) args.push("--lora", l);
@@ -348,9 +363,17 @@ export function runArgs(run: Run): string[] {
     if (v === undefined || v === "" || v === false) continue;
     if (o.kind === "switch") args.push(o.flag);
     else if (o.key === "jinja") args.push(v === "off" ? "--no-jinja" : "--jinja");
+    else if (o.key === "mtp") continue; // below: auto, on or off
     else args.push(o.flag, String(v));
   }
-  args.push(...splitArgs(run.extraArgs));
+  const extra = splitArgs(run.extraArgs);
+  // guessing ahead (MTP): auto when the model has the layer and the build the option; typed in extra args, theirs
+  if (!extra.includes("--spec-type")) {
+    const mtp = String(run.options.mtp ?? "auto");
+    if (mtp === "on" || (mtp === "auto" && can.mtp)) args.push("--spec-type", "draft-mtp");
+    else if (mtp === "off" && can.mtp) args.push("--spec-type", "none");
+  }
+  args.push(...extra);
   return args;
 }
 
@@ -360,9 +383,9 @@ export function serverArgs(port: number, apiKey: string): string[] {
 }
 
 /** The command line as it is shown (and can be copied): environment, binary, flags. */
-export function commandLine(run: Run, binary: string): string {
+export function commandLine(run: Run, binary: string, can: Can = {}): string {
   const env = Object.entries(run.env).map(([k, v]) => `${k}=${quote(v)}`);
-  return [...env, quote(binary), ...runArgs(run).map(quote)].join(" ");
+  return [...env, quote(binary), ...runArgs(run, can).map(quote)].join(" ");
 }
 
 /** A run's options as stored: only known keys, of the right type, empty ones dropped. */

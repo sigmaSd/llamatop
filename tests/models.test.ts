@@ -88,3 +88,24 @@ test("models: the KV cache counts only attention layers, and sliding-window laye
   // no context set: the model's own
   expect(memoryEstimate(hybrid, 0).tokens).toBe(8192);
 });
+
+test("models: a model's layers to guess ahead with (MTP) are read from its header", async () => {
+  const { describe: describeModel } = await import("../src/models.ts");
+  const header = (meta: Record<string, unknown>) =>
+    ({ meta, tensorCount: 1 }) as unknown as Parameters<typeof describeModel>[1];
+  expect(
+    describeModel(
+      "/m/q.gguf",
+      header({ "general.architecture": "qwen35", "qwen35.nextn_predict_layers": 1 }),
+      1,
+    )?.mtp,
+  ).toBe(1);
+  expect(
+    describeModel(
+      "/m/g.gguf",
+      header({ "general.architecture": "granite-switch", "granite-switch.nextn_predict_layers": 1 }),
+      1,
+    )?.mtp,
+  ).toBe(0);
+  expect(describeModel("/m/l.gguf", header({ "general.architecture": "llama" }), 1)?.mtp).toBe(0);
+});

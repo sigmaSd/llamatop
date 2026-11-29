@@ -21,7 +21,7 @@
     <header class="top">
       <a class="brand" href="#"><img src="icon.svg" alt="" width="32" height="32" />llamatop</a>
       <nav>
-        <a href="#features">Features</a><a href="#cards">Graphics cards</a><a href="#download">Download</a
+        <a href="#features">Features</a><a href="#agents">pi and opencode</a><a href="#download">Download</a
         ><a href="https://github.com/sigmaSd/llamatop">GitHub</a>
       </nav>
     </header>
@@ -120,6 +120,21 @@
         </figcaption>
       </figure>
 
+      <section id="agents">
+        <h2>Pick a model in opencode, and it starts</h2>
+        <p>
+          Turn a run on for pi or opencode and it's in their model list at once. Leave llamatop running and
+          forget it: when you pick <code>llamatop/qwen3.5-9b</code> in opencode and send a message, llamatop
+          starts that run, waits for it to load, and answers. Pick another model and it's started too, or
+          swapped in when it's marked <i>exclusive</i>, for models that don't fit together.
+        </p>
+        <p>
+          Models that have the layer for it (MTP, like Qwen 3.5 and 3.8) <b>guess a few words ahead</b> and
+          check them at once: about twice the writing speed, turned on by itself when your llama.cpp build
+          can.
+        </p>
+      </section>
+
       <section id="cards">
         <h2>Graphics cards kept awake while a model runs</h2>
         <p>
@@ -196,7 +211,7 @@
       llamatop is free software under the
       <a href="https://github.com/sigmaSd/llamatop/blob/main/LICENSE">GPL-3.0</a> ·
       <a href="https://github.com/sigmaSd/llamatop">Source</a> · Made by
-      <a href="https://sigmasd.github.io/">Bedis Nbiba</a> · No tracking, no cookies.
+      <a href="https://sigmasd.github.io/">sigmaSd</a> · No tracking, no cookies.
     </footer>
     <script src="downloads.js"></script>
   </body>

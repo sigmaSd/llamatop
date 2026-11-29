@@ -466,6 +466,10 @@ function liveView(run: RunView) {
       "span",
       { class: "sub" },
       `On port ${st.port} · loaded in ${((st.readyAt - st.startedAt) / 1000).toFixed(1)} s`,
+      // as src/runs.ts runArgs decides it
+      (run.options.mtp ?? "auto") === "on" || ((run.options.mtp ?? "auto") === "auto" && run.mtp)
+        ? " · guessing ahead (MTP)"
+        : "",
       st.speed.predicted
         ? ` · on average ${st.speed.predicted} tok/s writing, ${st.speed.prompt} tok/s reading`
         : "",
@@ -1060,11 +1064,24 @@ async function duplicate(run: RunView) {
 
 // the log of the run shown: read in pieces, kept per run so a redraw doesn't lose it
 const logs = new Map<string, { seq: number; text: string }>();
+/** Runs whose log was scrolled up to read, and where: not pulled down to the newest lines. The others follow them. */
+const logReading = new Map<string, number>();
 let logTimer: ReturnType<typeof setInterval> | undefined;
 function followLog() {
   clearInterval(logTimer);
-  if (view.kind !== "run" || !document.getElementById("log")) return;
+  const shown = document.getElementById("log");
+  if (view.kind !== "run" || !shown) return;
   const id = view.id;
+  // a log drawn again (each change redraws the page) starts at its top: back where it was read, or the end
+  const toEnd = (pre: HTMLElement) => {
+    pre.scrollTop = logReading.get(id) ?? pre.scrollHeight;
+  };
+  toEnd(shown);
+  shown.addEventListener("scroll", () => {
+    const atEnd = shown.scrollHeight - shown.scrollTop - shown.clientHeight < 30;
+    if (atEnd) logReading.delete(id);
+    else logReading.set(id, shown.scrollTop);
+  });
   const pull = async () => {
     const have = logs.get(id) ?? { seq: 0, text: "" };
     let got;
@@ -1081,9 +1098,8 @@ function followLog() {
     logs.set(id, have);
     const pre = document.getElementById("log");
     if (!pre) return;
-    const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 30;
     if (pre.textContent !== have.text) pre.textContent = have.text;
-    if (atEnd) pre.scrollTop = pre.scrollHeight;
+    toEnd(pre);
   };
   void pull();
   logTimer = setInterval(() => void pull(), 1000);

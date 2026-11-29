@@ -85,3 +85,15 @@ test("runs: names are ids clients can send; a new run's name is free", () => {
   expect(cleanName(" Qwen 3.8 (27B) ")).toBe("Qwen-3.8-27B");
   expect(nameFor("/m/Big-Q8_0-00001-of-00002.gguf", new Set(["Big-Q8_0"]))).toBe("Big-Q8_0-2");
 });
+
+test("runs: guessing ahead (MTP) is on by itself when the model and build can, and as the option says", () => {
+  const args = (over: Partial<Run>, can: { mtp?: boolean }) => runArgs(run(over), can).join(" ");
+  expect(args({}, { mtp: true })).toContain("--spec-type draft-mtp");
+  expect(args({}, { mtp: false })).not.toContain("--spec-type");
+  expect(args({ options: { mtp: "off" } }, { mtp: true })).toContain("--spec-type none");
+  expect(args({ options: { mtp: "on" } }, {})).toContain("--spec-type draft-mtp");
+  // typed in the extra arguments: theirs, not added twice
+  expect(args({ extraArgs: "--spec-type ngram-simple" }, { mtp: true }).match(/--spec-type/g)).toHaveLength(
+    1,
+  );
+});

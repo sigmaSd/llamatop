@@ -29,7 +29,16 @@ import { type Fit, Fitter } from "./fit.ts";
 import { type Gateway, GatewayError, startGateway } from "./gateway.ts";
 import { commonFolders, memoryEstimate, type ModelFile, ModelFinder } from "./models.ts";
 import { Processes, type Running } from "./processes.ts";
-import { cleanEnv, cleanName, cleanOptions, commandLine, nameFor, type Run, splitArgs } from "./runs.ts";
+import {
+  type Can,
+  cleanEnv,
+  cleanName,
+  cleanOptions,
+  commandLine,
+  nameFor,
+  type Run,
+  splitArgs,
+} from "./runs.ts";
 
 /** A mistake the user can fix (shown as is, answered with 400). */
 export class UserError extends Error {}
@@ -403,11 +412,35 @@ export class Core {
       ? others
       : others.filter((p) => this.runs.find((r) => r.id === p.runId)?.exclusive);
     await Promise.all(toStop.map((p) => this.processes.stop(p.runId)));
+    const can = this.can(run);
     try {
-      return await this.processes.start(run, this.binaryFor(run));
+      return await this.processes.start(run, this.binaryFor(run), { can });
     } catch (e) {
+      // guessing ahead was llamatop's idea (auto), and the server didn't start with it: again without, for that model
+      if (can.mtp && String(run.options.mtp ?? "auto") === "auto" && !this.#noMtp.has(run.model)) {
+        this.#noMtp.add(run.model);
+        try {
+          return await this.processes.start(run, this.binaryFor(run), { can: this.can(run) });
+        } catch (e2) {
+          throw new UserError((e2 as Error).message);
+        }
+      }
       throw new UserError((e as Error).message);
     }
+  }
+
+  /** Models that didn't start guessing ahead (MTP): started without it until llamatop restarts. */
+  readonly #noMtp = new Set<string>();
+
+  /** What the run's model and build can do that its flags don't say (src/runs.ts runArgs). */
+  can(run: Run): Can {
+    const bin = this.binaryFor(run);
+    return {
+      mtp:
+        (this.model(run.model)?.mtp ?? 0) > 0 &&
+        !this.#noMtp.has(run.model) &&
+        (this.binaries.find((b) => b.path === bin)?.mtp ?? false),
+    };
   }
 
   /**
@@ -624,7 +657,8 @@ export class Core {
         return {
           ...run,
           missing: !m,
-          command: commandLine(run, this.binaryFor(run)),
+          command: commandLine(run, this.binaryFor(run), this.can(run)),
+          mtp: this.can(run).mtp === true,
           memory: m
             ? memoryEstimate(
                 m,

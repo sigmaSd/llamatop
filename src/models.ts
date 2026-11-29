@@ -36,6 +36,9 @@ export interface ModelFile {
   reasoning: boolean;
   /** mmproj files next to it (a model's possible eyes). */
   mmproj: string[];
+  /** Layers it has to guess the next words with (MTP, `<arch>.nextn_predict_layers`): with one, llama.cpp can
+   * guess a few words ahead and check them at once, writing about twice as fast (src/runs.ts runArgs). */
+  mtp: number;
 }
 
 /** Where models usually are; the user's own folders are added to these. */
@@ -155,6 +158,8 @@ export function describe(path: string, header: Awaited<ReturnType<typeof readGgu
     kvFull,
     kvSwa,
     window: num(a("attention.sliding_window")),
+    // Granite Switch puts a router there, not a layer that guesses: llama.cpp refuses it MTP (as in Inktyset)
+    mtp: arch === "granite-switch" ? 0 : num(a("nextn_predict_layers")),
     tools: /\btools?\b/.test(template),
     reasoning: /<think>|reasoning|enable_thinking|thinking/i.test(template),
     mmproj: [],
@@ -220,7 +225,13 @@ export class ModelFinder {
       }
       keep.add(path);
       let seen = this.#seen.get(path);
-      if (!seen || seen.size !== info.size || seen.mtime !== info.mtimeMs) {
+      // (read again when the file changed, or was read by a llamatop that didn't know MTP yet)
+      if (
+        !seen ||
+        seen.size !== info.size ||
+        seen.mtime !== info.mtimeMs ||
+        (seen.model && seen.model.mtp === undefined)
+      ) {
         let model: ModelFile | null = null;
         try {
           model = describe(path, await readGguf(path), info.size);

@@ -10,7 +10,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { type Run, runArgs, serverArgs } from "./runs.ts";
+import { type Can, type Run, runArgs, serverArgs } from "./runs.ts";
 
 export type Phase = "loading" | "ready" | "stopping" | "stopped" | "failed";
 
@@ -152,7 +152,7 @@ export class Processes {
    * Start `run` with `binary`; resolves once it answers (ready), throws if it stops first. Starting a run that
    * is already loading or ready waits for it instead.
    */
-  async start(run: Run, binary: string, opts: { timeoutMs?: number } = {}): Promise<Running> {
+  async start(run: Run, binary: string, opts: { timeoutMs?: number; can?: Can } = {}): Promise<Running> {
     const current = this.#procs.get(run.id);
     if (current && (current.info.phase === "loading" || current.info.phase === "ready")) {
       return this.#untilReady(current, opts.timeoutMs);
@@ -161,7 +161,7 @@ export class Processes {
 
     const port = await freePort();
     const key = randomUUID().replaceAll("-", "");
-    const args = [...runArgs(run), ...serverArgs(port, key)];
+    const args = [...runArgs(run, opts.can), ...serverArgs(port, key)];
     const child = spawn(binary, args, {
       env: { ...process.env, ...run.env },
       stdio: ["ignore", "pipe", "pipe"],
