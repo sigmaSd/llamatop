@@ -37,3 +37,11 @@ test("log: the last answer's speeds, MTP's kept guesses, one under way, and flas
   expect(info.last).toEqual({ writing: 20.7, reading: 120.8, kept: null, now: 0 });
   expect(readLogLine("0.00.574.548 I srv  init_listene: The UI is disabled", fresh())).toBe(false);
 });
+
+test("a server's launch: the same settings give the same key, any change another", async () => {
+  const { launchKey } = await import("../src/processes.ts");
+  const key = launchKey("/b/llama-server", ["-m", "/m.gguf", "-c", "4096"], { B: "2", A: "1" });
+  expect(launchKey("/b/llama-server", ["-m", "/m.gguf", "-c", "4096"], { A: "1", B: "2" })).toBe(key);
+  expect(launchKey("/b/llama-server", ["-m", "/m.gguf", "-c", "8192"], { A: "1", B: "2" })).not.toBe(key);
+  expect(launchKey("/b/llama-server", ["-m", "/m.gguf", "-c", "4096"], { A: "1" })).not.toBe(key);
+});

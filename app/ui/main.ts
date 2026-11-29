@@ -111,8 +111,12 @@ async function act(work: () => Promise<unknown>, done?: string) {
   await refresh(true);
 }
 async function copy(text: string, what = "Copied") {
-  await navigator.clipboard.writeText(text);
-  toast(what);
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(what);
+  } catch (e) {
+    toast(`Could not copy: ${(e as Error).message}`, true);
+  }
 }
 
 // ------------------------------------------------------------------ state
@@ -606,6 +610,31 @@ function liveView(run: RunView) {
           ),
     ),
     h("div", { class: "status-line" }, line),
+    // settings changed since it started: they apply when it starts again
+    up && st?.changed
+      ? h(
+          "p",
+          { class: "note row", style: "margin-top: 8px" },
+          h(
+            "span",
+            { class: "grow" },
+            "Changed since it started: the new settings apply when it starts again.",
+          ),
+          h(
+            "button",
+            {
+              "data-f": "restart",
+              onclick: () =>
+                act(async () => {
+                  await post("run-stop", { id: run.id });
+                  await post("run-start", { id: run.id });
+                }),
+            },
+            icon("refresh"),
+            "Restart",
+          ),
+        )
+      : null,
     st && up && st.warnings?.flashAttnOff
       ? h(
           "p",
@@ -778,7 +807,6 @@ function runView(run: RunView) {
   mmprojs.sort((a, b) => Number(near.has(b.path)) - Number(near.has(a.path)));
 
   const groups = [...new Set(OPTIONS.map((o) => o.group))];
-  const up = phaseOf(run) === "loading" || phaseOf(run) === "ready";
 
   return h(
     "div",
@@ -818,7 +846,6 @@ function runView(run: RunView) {
       ),
     ),
     liveView(run),
-    up ? h("p", { class: "note" }, "Changes apply the next time it starts.") : null,
 
     h("h2", null, "Model"),
     h(
@@ -990,7 +1017,26 @@ function runView(run: RunView) {
     ),
 
     ...(run.status
-      ? [h("h2", null, "Log"), h("pre", { class: "log", id: "log" }, logs.get(run.id)?.text ?? "")]
+      ? [
+          h(
+            "div",
+            { class: "row", style: "align-items: baseline" },
+            h("h2", { class: "grow" }, "Log"),
+            // the whole log as it is now (its server key is already out of it: src/processes.ts)
+            h(
+              "button",
+              {
+                class: "ghost small",
+                "data-f": "copy-log",
+                title: "Copy the whole log",
+                onclick: () => copy(logs.get(run.id)?.text ?? "", "Log copied"),
+              },
+              icon("copy"),
+              "Copy",
+            ),
+          ),
+          h("pre", { class: "log", id: "log" }, logs.get(run.id)?.text ?? ""),
+        ]
       : []),
   );
 }

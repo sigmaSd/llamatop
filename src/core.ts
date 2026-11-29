@@ -30,7 +30,7 @@ import {
 import { type Fit, Fitter } from "./fit.ts";
 import { type Gateway, GatewayError, startGateway } from "./gateway.ts";
 import { commonFolders, memoryEstimate, type ModelFile, ModelFinder } from "./models.ts";
-import { Processes, type Running } from "./processes.ts";
+import { launchKey, Processes, type Running } from "./processes.ts";
 import {
   type Can,
   cleanEnv,
@@ -40,6 +40,7 @@ import {
   nameFor,
   type Run,
   splitArgs,
+  runArgs,
 } from "./runs.ts";
 
 /** A mistake the user can fix (shown as is, answered with 400). */
@@ -756,6 +757,8 @@ export class Core {
           status: p
             ? {
                 phase: p.phase,
+                // started with other settings than the run has now: a restart applies them
+                changed: p.launched !== launchKey(this.binaryFor(run), runArgs(run, this.can(run)), run.env),
                 port: p.port,
                 pid: p.pid,
                 startedAt: p.startedAt,

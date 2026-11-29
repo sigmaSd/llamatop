@@ -24,6 +24,8 @@ export interface Running {
   startedAt: number;
   readyAt: number;
   error: string;
+  /** What it was started with (build, flags, environment): the run changed since when its own differs. */
+  launched: string;
   /** Tokens per second of the last answers, and requests under way (from /metrics). */
   speed: { prompt: number; predicted: number; busy: number };
   /** The last answer, from the server's log: tokens a second writing and reading its prompt, and how many of
@@ -183,6 +185,7 @@ export class Processes {
       startedAt: Date.now(),
       readyAt: 0,
       error: "",
+      launched: launchKey(binary, runArgs(run, opts.can), run.env),
       speed: { prompt: 0, predicted: 0, busy: 0 },
       last: null,
       warnings: { flashAttnOff: false, kvRowsOff: false },
@@ -363,4 +366,9 @@ export function readLogLine(line: string, info: Pick<Running, "last" | "warnings
     return true;
   }
   return false;
+}
+
+/** What a server is started with, as one string to compare (src/core.ts: has the run changed since?). */
+export function launchKey(binary: string, args: string[], env: Record<string, string>): string {
+  return JSON.stringify([binary, args, Object.entries(env).sort(([a], [b]) => a.localeCompare(b))]);
 }
