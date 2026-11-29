@@ -94,3 +94,14 @@ test("fit: only the options llama-fit-params knows are passed, negative values k
     "q8_0",
   ]);
 });
+
+test("fit: the margin --fit keeps, what it moved, and the run as asked (the first table)", () => {
+  const fits = parseFit(FITS, "-c 262144 -ngl -1\n");
+  expect(fits).toMatchObject({ margin: 1024, reduced: 0, asked: [{ self: 2603 + 8242 + 761, free: 16343 }] });
+  const moved = parseFit(MOVED, "-c 12288 -ngl 49");
+  expect(moved).toMatchObject({
+    margin: 1024,
+    reduced: 3108,
+    asked: [{ self: 16332 + 627 + 1467, free: 16343 }],
+  });
+});

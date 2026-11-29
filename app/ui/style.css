@@ -536,6 +536,10 @@ details > summary {
 :is(.bar, .legend) .vision {
   background: var(--vision);
 }
+/* MTP: llamatop's estimate, striped (llama.cpp's own figures don't include it) */
+:is(.bar, .legend) .mtp {
+  background: repeating-linear-gradient(135deg, var(--vision) 0 3px, transparent 3px 6px);
+}
 .fit {
   border-top: 1px solid var(--line);
   margin-top: 12px;

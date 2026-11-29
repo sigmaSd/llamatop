@@ -80,6 +80,7 @@ test("models: the KV cache counts only attention layers, and sliding-window laye
   expect(memoryEstimate(hybrid, 1000, "f16", "f16", 300)).toEqual({
     weights: 1000,
     mmproj: 300,
+    mtp: 0,
     kv: 1000 * (512 * 2 + 512 * 2),
     total: 1300 + 1000 * (512 * 2 + 512 * 2),
     tokens: 1000,
@@ -108,4 +109,31 @@ test("models: a model's layers to guess ahead with (MTP) are read from its heade
     )?.mtp,
   ).toBe(0);
   expect(describeModel("/m/l.gguf", header({ "general.architecture": "llama" }), 1)?.mtp).toBe(0);
+});
+
+test("models: guessing ahead (MTP) adds a layer's weights and its own KV cache to the estimate", async () => {
+  const { describe: describeModel, memoryEstimate } = await import("../src/models.ts");
+  const header = (meta: Record<string, unknown>) =>
+    ({ meta, tensorCount: 1 }) as unknown as Parameters<typeof describeModel>[1];
+  const m = describeModel(
+    "/m/q.gguf",
+    header({
+      "general.architecture": "qwen35",
+      "qwen35.block_count": 65,
+      "qwen35.embedding_length": 5120,
+      "qwen35.attention.head_count": 24,
+      "qwen35.attention.head_count_kv": 4,
+      "qwen35.attention.key_length": 256,
+      "qwen35.full_attention_interval": 4,
+      "qwen35.nextn_predict_layers": 1,
+    }),
+    65 * 2 ** 28,
+  )!;
+  const without = memoryEstimate(m, 65536, "q8_0", "q8_0");
+  const withMtp = memoryEstimate(m, 65536, "q8_0", "q8_0", 0, true);
+  expect(without.mtp).toBe(0);
+  // a layer (1/65 of the file) and 65536 tokens of one layer's cache (4 heads × 256 × K and V, q8_0)
+  const cache = 65536 * 2 * 4 * 256 * (34 / 32);
+  expect(withMtp.mtp).toBeCloseTo(2 ** 28 + cache, -3);
+  expect(withMtp.total - without.total).toBeCloseTo(withMtp.mtp, -3);
 });

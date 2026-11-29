@@ -30,6 +30,12 @@ export interface Fit {
   changed: boolean;
   /** What llama.cpp said went wrong ("": nothing). */
   problem: string;
+  /** The card memory --fit keeps free (MiB, -fitt; 1024 by default), and how much it had to move to keep it
+   * (0: nothing), when its log says. */
+  margin: number;
+  reduced: number;
+  /** Each card as the run asked (the first table): what it would hold, and its free memory, in MiB. */
+  asked: { self: number; free: number }[];
 }
 
 /** What an option takes after it: nothing, a value, or a value it may go without ("[on|off|auto]"). */
@@ -89,10 +95,24 @@ export function parseFit(log: string, printed: string): Omit<Fit, "vision"> {
   let devices: Fit["devices"] = [];
   let host: Fit["host"] = { model: 0, context: 0, compute: 0 };
   let layers: Fit["layers"] = null;
+  let asked: Fit["asked"] | null = null;
+  let margin = 0,
+    reduced = 0;
   const problems: string[] = [];
   for (const line of log.split("\n")) {
+    // "cannot meet free memory target of 1024 MiB, need to reduce device memory by 3108 MiB"
+    const t = /free memory target of (\d+) MiB, need to reduce device memory by (\d+) MiB/.exec(line);
+    if (t) {
+      margin = +t[1];
+      reduced = +t[2];
+    }
+    const kept = /will leave (-?\d+) >= (\d+) MiB of free device memory/.exec(line);
+    if (kept) margin = +kept[2];
     // each layout it tries has its table, and its summary after it: the last one's are the choice
     if (line.includes(MEMORY_TABLE)) {
+      // the table before it: the run as asked, kept
+      if (devices.length && !asked)
+        asked = devices.map((d) => ({ self: d.model + d.context + d.compute, free: d.free }));
       devices = [];
       host = { model: 0, context: 0, compute: 0 };
       layers = null;
@@ -121,7 +141,18 @@ export function parseFit(log: string, printed: string): Omit<Fit, "vision"> {
     if (said && (said[1] === "E" || /fail|abort/i.test(said[2]))) problems.push(said[2].trim());
   }
   const changed = !/no changes needed/.test(log) && /successfully fit params/.test(log);
-  return { devices, host, layers, fitted: printed.trim(), changed, problem: problems.join("\n") };
+  asked ??= devices.map((d) => ({ self: d.model + d.context + d.compute, free: d.free }));
+  return {
+    devices,
+    host,
+    layers,
+    fitted: printed.trim(),
+    changed,
+    problem: problems.join("\n"),
+    margin,
+    reduced,
+    asked,
+  };
 }
 
 /** llama-fit-params beside a llama-server (followed through symlinks: chef's exports are links); null: none. */

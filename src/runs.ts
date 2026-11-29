@@ -76,6 +76,15 @@ export const OPTIONS: Option[] = [
     group: "Memory",
   },
   {
+    key: "fitTarget",
+    flag: "-fitt",
+    label: "Fit margin (MiB)",
+    help: "Card memory --fit keeps free; 0: none",
+    kind: "number",
+    placeholder: "1024",
+    group: "Memory",
+  },
+  {
     key: "cacheK",
     flag: "-ctk",
     label: "K cache type",

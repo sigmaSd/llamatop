@@ -39,6 +39,8 @@ export interface ModelFile {
   /** Layers it has to guess the next words with (MTP, `<arch>.nextn_predict_layers`): with one, llama.cpp can
    * guess a few words ahead and check them at once, writing about twice as fast (src/runs.ts runArgs). */
   mtp: number;
+  /** KV cache per token of one such layer, in elements (its own context, besides the model's). */
+  mtpKv: { k: number; v: number };
 }
 
 /** Where models usually are; the user's own folders are added to these. */
@@ -141,6 +143,12 @@ export function describe(path: string, header: Awaited<ReturnType<typeof readGgu
     into.k += kvHeads * k;
     into.v += kvHeads * v;
   }
+  // the layer that guesses ahead is a full attention layer of its own, the last one in the file
+  const last = Math.max(0, layers - 1);
+  const lastHeads = perLayer(a("attention.head_count"), last);
+  const lastKvHeads = perLayer(a("attention.head_count_kv"), last) || lastHeads;
+  const lastK = num(a("attention.key_length")) || (lastHeads ? embedding / lastHeads : 0);
+  const mtpKv = { k: lastKvHeads * lastK, v: lastKvHeads * (num(a("attention.value_length")) || lastK) };
   const template = text(m["tokenizer.chat_template"]);
   const parts = Number(basename(path).match(SPLIT)?.[2] ?? 1);
   return {
@@ -160,6 +168,7 @@ export function describe(path: string, header: Awaited<ReturnType<typeof readGgu
     window: num(a("attention.sliding_window")),
     // Granite Switch puts a router there, not a layer that guesses: llama.cpp refuses it MTP (as in Inktyset)
     mtp: arch === "granite-switch" ? 0 : num(a("nextn_predict_layers")),
+    mtpKv,
     tools: /\btools?\b/.test(template),
     reasoning: /<think>|reasoning|enable_thinking|thinking/i.test(template),
     mmproj: [],
@@ -230,7 +239,7 @@ export class ModelFinder {
         !seen ||
         seen.size !== info.size ||
         seen.mtime !== info.mtimeMs ||
-        (seen.model && seen.model.mtp === undefined)
+        (seen.model && seen.model.mtpKv === undefined)
       ) {
         let model: ModelFile | null = null;
         try {
@@ -277,6 +286,8 @@ export interface Estimate {
   weights: number;
   mmproj: number;
   kv: number;
+  /** Guessing ahead (MTP): its layer's weights and its own KV cache; 0 when the run doesn't. */
+  mtp: number;
   total: number;
   /** The tokens the KV cache is for (the model's own context when the run sets none). */
   tokens: number;
@@ -293,11 +304,17 @@ export function memoryEstimate(
   cacheK = "f16",
   cacheV = "f16",
   mmproj = 0,
+  mtp = false,
 ): Estimate {
   const bk = KV_BYTES[cacheK] ?? 2,
     bv = KV_BYTES[cacheV] ?? 2;
   const tokens = ctx || m.contextLength;
   const swaTokens = Math.min(tokens, m.window + 512); // the window, plus a batch's worth
   const kv = tokens * (m.kvFull.k * bk + m.kvFull.v * bv) + swaTokens * (m.kvSwa.k * bk + m.kvSwa.v * bv);
-  return { weights: m.size, mmproj, kv, total: m.size + mmproj + kv, tokens };
+  // MTP: its layers' share of the file (a layer's worth each), and a KV cache of their own as long as the context
+  const guess =
+    mtp && m.mtp > 0 && m.layers > 0
+      ? (m.size / m.layers) * m.mtp + m.mtp * tokens * ((m.mtpKv?.k ?? 0) * bk + (m.mtpKv?.v ?? 0) * bv)
+      : 0;
+  return { weights: m.size, mmproj, kv, mtp: guess, total: m.size + mmproj + kv + guess, tokens };
 }

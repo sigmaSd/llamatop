@@ -499,6 +499,12 @@ export class Core {
   /** Models that didn't start guessing ahead (MTP): started without it until llamatop restarts. */
   readonly #noMtp = new Set<string>();
 
+  /** The run guesses ahead (MTP), as src/runs.ts runArgs decides it: on, or auto when the model and build can. */
+  guesses(run: Run): boolean {
+    const o = String(run.options.mtp ?? "auto");
+    return o === "on" || (o === "auto" && this.can(run).mtp === true);
+  }
+
   /** What the run's model and build can do that its flags don't say (src/runs.ts runArgs). */
   can(run: Run): Can {
     const bin = this.binaryFor(run);
@@ -734,6 +740,7 @@ export class Core {
           missing: !m,
           command: commandLine(run, this.binaryFor(run), this.can(run)),
           mtp: this.can(run).mtp === true,
+          guesses: this.guesses(run),
           memory: m
             ? memoryEstimate(
                 m,
@@ -741,6 +748,7 @@ export class Core {
                 String(run.options.cacheK ?? "f16"),
                 String(run.options.cacheV ?? "f16"),
                 mmproj,
+                this.guesses(run),
               )
             : null,
           context: Number(run.options.ctx) || m?.contextLength || 0,

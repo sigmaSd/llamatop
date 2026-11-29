@@ -543,9 +543,7 @@ function liveView(run: RunView) {
     failed: "Failed",
   };
   const up = phase === "loading" || phase === "ready";
-  // guessing ahead, as src/runs.ts runArgs decides it
-  const mtp = run.options.mtp ?? "auto";
-  const guesses = mtp === "on" || (mtp === "auto" && run.mtp);
+  const guesses = run.guesses; // MTP, as src/runs.ts runArgs decides it
   let line: Kid = h(
     "span",
     { class: "sub" },
@@ -1004,6 +1002,77 @@ function askFit(run: RunView, key: string) {
 }
 
 /** A bar of parts on a whole, with its legend. */
+/**
+ * What --fit would change, in words: when the run as asked fits the card but not with the margin --fit keeps free
+ * (1 GB by default), that's said, with what to free or how to lower the margin; MTP's part (not in llama.cpp's
+ * figures) is counted too.
+ */
+function fitNote(run: RunView, f: Fit, mtp: number): Kid {
+  const asked = f.asked.map((d, i) => ({ need: d.self + f.vision + (i === 0 ? mtp : 0), free: d.free }));
+  const fitsBare = asked.length > 0 && asked.every((d) => d.need <= d.free);
+  const short = asked.length ? Math.max(0, asked[0].need - asked[0].free) : 0;
+  if (!f.changed) {
+    // llama.cpp left it as asked, but without MTP: with it, it may not fit (or not with the margin)
+    if (mtp && short > 0)
+      return h(
+        "p",
+        { class: "note warn" },
+        `With guessing ahead (MTP) it's ${mib(short)} over the card: turn MTP off, or free that much.`,
+      );
+    return null;
+  }
+  const fitted = h("code", null, f.fitted);
+  if (fitsBare && f.margin) {
+    const room = Math.max(0, asked[0].free - asked[0].need);
+    return h(
+      "div",
+      { class: "note warn" },
+      h(
+        "p",
+        { style: "margin: 0" },
+        `It fits the card, but not with llama.cpp's ${mib(f.margin)} margin: --fit keeps that much free, so it moves ${mib(f.reduced || f.margin - room)} to the computer's memory (`,
+        fitted,
+        ").",
+      ),
+      h(
+        "p",
+        { style: "margin: 6px 0 0" },
+        run.mmproj && f.vision >= (f.reduced || f.margin - room)
+          ? `Free ${mib(f.reduced || f.margin - room)}: no vision would do it (${mib(f.vision)}). Or lower the margin (Fit margin, below; 0: none).`
+          : `Free that much (a smaller context${String(run.options.cacheK ?? "f16") === "f16" ? ", a q8_0 cache" : ""}), or lower the margin (Fit margin, below; 0: none).`,
+      ),
+    );
+  }
+  const extra = [f.vision ? "vision" : "", mtp ? "MTP" : ""].filter(Boolean).join(" and ");
+  return h(
+    "div",
+    { class: "note warn" },
+    h(
+      "p",
+      { style: "margin: 0" },
+      asked.length
+        ? `Doesn't fit as asked: it needs ${mib(asked[0].need)} of the card's ${mib(asked[0].free)} free${extra ? ` (${extra} included, which llama.cpp's --fit doesn't count)` : ""}. --fit would start it with `
+        : "Doesn't fit as asked: llama.cpp's --fit would start it with ",
+      fitted,
+      ".",
+    ),
+    short
+      ? h(
+          "p",
+          { style: "margin: 6px 0 0" },
+          `To keep all of it on the card, free ${mib(short + (f.margin || 0))} with the margin, ${mib(short)} without: ${[
+            run.mmproj ? `no vision (${mib(f.vision)})` : "",
+            mtp ? "MTP off" : "",
+            "a smaller context",
+            String(run.options.cacheK ?? "f16") === "f16" ? "a q8_0 cache" : "",
+          ]
+            .filter(Boolean)
+            .join(", ")}.`,
+        )
+      : null,
+  );
+}
+
 function bar(parts: [string, string, number][], whole: number, over = false) {
   const pct = (n: number) => `${Math.max(0, Math.min(100, (n / whole) * 100)).toFixed(1)}%`;
   return [
@@ -1067,17 +1136,11 @@ function memoryView(run: RunView) {
             ["model", "model", est.weights / MiB],
             ["context", "context", est.kv / MiB],
             ["vision", "vision", est.mmproj / MiB],
+            ["mtp", "MTP", est.mtp / MiB],
           ],
           est.total / MiB,
         ),
         unsizedNote(run, est.tokens),
-        (run.options.mtp ?? "auto") === "on" || ((run.options.mtp ?? "auto") === "auto" && run.mtp)
-          ? h(
-              "p",
-              { class: "sub", style: "margin-top: 6px" },
-              "Guessing ahead (MTP) takes some more card memory than shown here: its layer works on the card, with a context of its own.",
-            )
-          : null,
       )
     : h("p", { class: "sub" }, "The model file is missing.");
 
@@ -1095,12 +1158,14 @@ function memoryView(run: RunView) {
     layout = h(
       "div",
       null,
-      ...f.devices.flatMap((d) => {
+      ...f.devices.flatMap((d, i) => {
         const parts: [string, string, number][] = [
           ["model", "model", d.model],
           ["context", "context", d.context],
           ["scratch", "compute", d.compute],
           ["vision", "vision", f.vision],
+          // llama-fit-params doesn't take --spec-type: MTP's part is llamatop's estimate, on the first card
+          ["mtp", "MTP (estimate)", i === 0 ? (est?.mtp ?? 0) / MiB : 0],
         ];
         const used = parts.reduce((n, [, , x]) => n + x, 0);
         return [
@@ -1128,15 +1193,7 @@ function memoryView(run: RunView) {
             ? " All of the model on the card."
             : "",
       ),
-      f.changed
-        ? h(
-            "p",
-            { class: "note warn" },
-            "Doesn't fit as asked: llama.cpp's --fit would start it with ",
-            h("code", null, f.fitted),
-            ".",
-          )
-        : null,
+      fitNote(run, f, (est?.mtp ?? 0) / MiB),
       a.busy.length
         ? h(
             "p",

@@ -14,6 +14,7 @@ if (args.includes("--help")) {
 -ctk,  --cache-type-k TYPE              KV cache data type for K
 -ctv,  --cache-type-v TYPE              KV cache data type for V
 -fa,   --flash-attn [on|off|auto]       set Flash Attention use
+-fitt, --fit-target MiB0,MiB1          target margin per device for --fit
 -lv,   --verbosity N                    log verbosity`);
   process.exit(0);
 }
@@ -28,7 +29,8 @@ const context = Math.round((ctx / 1024) * (model > 10000 ? 64 : 32) * (q8 ? 0.53
 const compute = model > 10000 ? 1100 : 640;
 const TOTAL = 16368,
   FREE = 16343,
-  TARGET = FREE - 1024;
+  MARGIN = Number(arg("-fitt") ?? 1024),
+  TARGET = FREE - MARGIN;
 const CARD = "Vulkan0 (RX 7600 XT (RADV NAVI33))";
 const pad = (n, w) => String(n).padStart(w);
 const table = (onCard, onHost) => [
@@ -43,7 +45,7 @@ if (need <= TARGET) {
     `0.00.988.417 I common_params_fit_impl: projected to use ${need} MiB of device memory vs. ${FREE} MiB of free device memory`,
   );
   log.push(
-    `0.00.988.421 I common_params_fit_impl: will leave ${FREE - need} >= 1024 MiB of free device memory, no changes needed`,
+    `0.00.988.421 I common_params_fit_impl: will leave ${FREE - need} >= ${MARGIN} MiB of free device memory, no changes needed`,
   );
   log.push("0.00.988.422 I common_fit_params: successfully fit params to free device memory");
   console.error(log.join("\n"));
@@ -53,7 +55,7 @@ if (need <= TARGET) {
   const layers = 64,
     overflowing = Math.min(layers, Math.ceil((moved / model) * layers * 1.6));
   log.push(
-    `0.00.417.535 I common_params_fit_impl: cannot meet free memory target of 1024 MiB, need to reduce device memory by ${need - TARGET} MiB`,
+    `0.00.417.535 I common_params_fit_impl: cannot meet free memory target of ${MARGIN} MiB, need to reduce device memory by ${need - TARGET} MiB`,
   );
   log.push(...table(model - moved, moved));
   log.push(
