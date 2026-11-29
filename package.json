@@ -3,8 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "description": "Find your GGUF models, start them with llama.cpp in runs of their own, and hand them to pi or opencode",
+  "homepage": "https://sigmasd.github.io/llamatop/",
   "license": "GPL-3.0-or-later",
   "author": "Bedis Nbiba",
+  "repository": "github:sigmaSd/llamatop",
   "type": "module",
   "main": "dist/app/electron.mjs",
   "scripts": {

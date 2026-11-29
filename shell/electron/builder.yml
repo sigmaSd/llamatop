@@ -1,7 +1,8 @@
 # Packaging llamatop (`vp run dist`, after `vp build` and `vp pack`): electron-builder, into dist/packages/.
 # The package holds Electron, the bundled main process (dist/app/), the built window (app/ui/dist/) and the
 # icon — no node_modules: everything is bundled. llama.cpp is not in it: llamatop runs the builds it finds.
-# Only the Linux AppImage has been built so far (November 2026).
+# Built for Linux, Windows and macOS by CI on a v* tag (.github/workflows/release.yml); only Linux has been
+# tried (the Windows and macOS packages are untested, and none is signed).
 
 appId: io.github.sigmasd.llamatop
 productName: llamatop
@@ -56,6 +57,11 @@ mac:
   target: [dmg, zip]
   category: public.app-category.developer-tools
   icon: app/icon.png
+  # Not signed with a developer certificate (users open it once with right-click → Open). Ad-hoc signed ("-")
+  # because Apple Silicon refuses to run an app with no signature at all; without the hardened runtime, which
+  # with an ad-hoc signature rejects Electron's own frameworks.
+  identity: "-"
+  hardenedRuntime: false
 
-# Automatic updates: none until the owner picks where versions are published (electron-app-stack's
-# releases.md); the app never looks.
+# Automatic updates: none yet; the app never looks. Releases are on GitHub (sigmaSd/llamatop), where a later
+# version can point electron-updater (`publish: provider: github`).
