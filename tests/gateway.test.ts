@@ -8,6 +8,10 @@ import { expect, test } from "vite-plus/test";
 import { Core } from "../src/core.ts";
 import { Processes } from "../src/processes.ts";
 
+// these start the stand-in llama-server, a Node script: Windows can't start one as a program (spawn EFTYPE),
+// where a real llama-server.exe starts fine
+const spawns = test.skipIf(process.platform === "win32");
+
 async function setup(name: string) {
   const dir = scratch(name);
   const models = join(dir, "models");
@@ -58,31 +62,34 @@ test("gateway: the runs are listed, and only with the key", async () => {
   }
 });
 
-test("gateway: a request starts its run, reaches it with the run's flags and env, and streams back", async () => {
-  const { core, alpha, ask } = await setup("gw-route");
-  try {
-    core.updateRun(alpha.id, { options: { ctx: 4096 }, env: { FAKE_TAG: "hello" } });
-    const r = await ask({ model: "Alpha-Q4_K_M", messages: [{ role: "user", content: "hi" }] });
-    expect(r.status).toBe(200);
-    const body = (await r.json()) as { model: string; args: string[]; env: string; got: string };
-    expect(body.model).toBe("Alpha-Q4_K_M");
-    expect(body.args).toContain("4096");
-    expect(body.env).toBe("hello");
-    expect(body.got).toBe("hi");
-    expect(core.processes.get(alpha.id)?.phase).toBe("ready");
-    // its speed, from /metrics (read every 3 s)
-    await new Promise((r) => setTimeout(r, 3500));
-    expect(core.processes.get(alpha.id)?.speed).toEqual({ prompt: 1383.8, predicted: 29.6, busy: 1 });
+spawns(
+  "gateway: a request starts its run, reaches it with the run's flags and env, and streams back",
+  async () => {
+    const { core, alpha, ask } = await setup("gw-route");
+    try {
+      core.updateRun(alpha.id, { options: { ctx: 4096 }, env: { FAKE_TAG: "hello" } });
+      const r = await ask({ model: "Alpha-Q4_K_M", messages: [{ role: "user", content: "hi" }] });
+      expect(r.status).toBe(200);
+      const body = (await r.json()) as { model: string; args: string[]; env: string; got: string };
+      expect(body.model).toBe("Alpha-Q4_K_M");
+      expect(body.args).toContain("4096");
+      expect(body.env).toBe("hello");
+      expect(body.got).toBe("hi");
+      expect(core.processes.get(alpha.id)?.phase).toBe("ready");
+      // its speed, from /metrics (read every 3 s)
+      await new Promise((r) => setTimeout(r, 3500));
+      expect(core.processes.get(alpha.id)?.speed).toEqual({ prompt: 1383.8, predicted: 29.6, busy: 1 });
 
-    const s = await ask({ model: "Alpha-Q4_K_M", stream: true, messages: [] });
-    expect(s.headers.get("content-type")).toContain("text/event-stream");
-    const text = await s.text();
-    expect(text).toContain('"part":1');
-    expect(text).toContain("[DONE]");
-  } finally {
-    await core.stop();
-  }
-});
+      const s = await ask({ model: "Alpha-Q4_K_M", stream: true, messages: [] });
+      expect(s.headers.get("content-type")).toContain("text/event-stream");
+      const text = await s.text();
+      expect(text).toContain('"part":1');
+      expect(text).toContain("[DONE]");
+    } finally {
+      await core.stop();
+    }
+  },
+);
 
 test("gateway: unknown runs and runs not started on request say so", async () => {
   const { core, beta, ask } = await setup("gw-errors");
@@ -113,7 +120,7 @@ test.skipIf(process.platform !== "linux")(
   },
 );
 
-test("gateway: an exclusive run stops the others; a server that fails to load says why", async () => {
+spawns("gateway: an exclusive run stops the others; a server that fails to load says why", async () => {
   const { core, alpha, beta, ask } = await setup("gw-exclusive");
   try {
     await core.startRun(alpha.id);

@@ -2,6 +2,9 @@ import { scratch } from "./_env.ts";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
+
+// a fake /sys has folders named like 0000:03:00.0, which Windows refuses (":"); the cards are Linux's anyway
+const linux = test.skipIf(process.platform === "win32");
 import { Awake, findCards, udevRule } from "../src/awake.ts";
 
 /** A /sys/bus/pci/devices of a test's own: a sleeping card, a screen's card, a network card, a card without power management. */
@@ -40,7 +43,7 @@ function sys(name: string) {
   return { root, control, file: join(root, "awake.json") };
 }
 
-test("finds the graphics cards that power down when idle", () => {
+linux("finds the graphics cards that power down when idle", () => {
   const { root } = sys("awake-find");
   const cards = findCards(root);
   expect(cards.map((c) => c.address)).toEqual(["0000:03:00.0", "0000:08:00.0"]);
@@ -55,7 +58,7 @@ test("finds the graphics cards that power down when idle", () => {
   expect(findCards(join(root, "nothing-here"))).toEqual([]);
 });
 
-test("holds the cards awake, and puts back what they were", () => {
+linux("holds the cards awake, and puts back what they were", () => {
   const { root, control, file } = sys("awake-hold");
   writeFileSync(join(root, "0000:08:00.0/power/control"), "on\n"); // the user's own: not llamatop's to undo
   const awake = new Awake(file, root);
@@ -70,7 +73,7 @@ test("holds the cards awake, and puts back what they were", () => {
   expect(existsSync(file)).toBe(false);
 });
 
-test("after a crash, the next start puts the cards back", () => {
+linux("after a crash, the next start puts the cards back", () => {
   const { root, control, file } = sys("awake-recover");
   new Awake(file, root).hold(true); // and never let go
   expect(control("0000:03:00.0")).toBe("on");
@@ -79,7 +82,7 @@ test("after a crash, the next start puts the cards back", () => {
   expect(existsSync(file)).toBe(false);
 });
 
-test("a card llamatop may not change is said, not thrown", () => {
+linux("a card llamatop may not change is said, not thrown", () => {
   const { root, control, file } = sys("awake-denied");
   chmodSync(join(root, "0000:03:00.0/power/control"), 0o444);
   const awake = new Awake(file, root);

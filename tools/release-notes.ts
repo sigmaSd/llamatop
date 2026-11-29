@@ -13,7 +13,7 @@ const DOWNLOAD = "https://sigmasd.github.io/llamatop/";
 
 /** The title (the first line, "# …") and the rest. */
 export function splitNotes(markdown: string): { title: string; body: string } {
-  const m = markdown.trimStart().match(/^# (.+)\n/);
+  const m = markdown.trimStart().match(/^# (.+?)\r?\n/); // \r\n: checked out on Windows
   if (!m) throw new Error('release notes start with "# <title>"');
   return { title: m[1].trim(), body: markdown.trimStart().slice(m[0].length).trim() };
 }
