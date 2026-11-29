@@ -159,7 +159,7 @@ export async function readGguf(path: string): Promise<GgufHeader> {
 
 /** Write a small .gguf (header only, no tensors): for the tests, which need models without gigabytes. */
 export function writeGguf(
-  meta: Record<string, string | number | boolean | string[] | number[]>,
+  meta: Record<string, string | number | boolean | string[] | number[] | boolean[]>,
   tensorCount = 1,
 ): Buffer {
   const parts: Buffer[] = [];
@@ -187,10 +187,12 @@ export function writeGguf(
     if (Array.isArray(v)) {
       u32(9);
       const strings = v.some((x) => typeof x === "string");
-      u32(strings ? 8 : 5);
+      const bools = !strings && v.some((x) => typeof x === "boolean");
+      u32(strings ? 8 : bools ? 7 : 5);
       u64(v.length);
       for (const x of v) {
         if (strings) str(String(x));
+        else if (bools) parts.push(Buffer.from([x ? 1 : 0]));
         else {
           const b = Buffer.alloc(4);
           b.writeInt32LE(Number(x));

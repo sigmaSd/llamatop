@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>llamatop: your GGUF models, run with llama.cpp, at one local address</title>
+    <meta
+      name="description"
+      content="llamatop finds the GGUF models on your disk, runs them with your own llama.cpp build, shows whether they fit your graphics card, and hands them to pi and opencode through one local address. Free and open source."
+    />
+    <link rel="icon" href="icon.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <meta property="og:title" content="llamatop" />
+    <meta
+      property="og:description"
+      content="Your GGUF models, run with llama.cpp, at one local address: for pi, opencode, or anything that speaks OpenAI's API."
+    />
+    <meta property="og:image" content="https://sigmasd.github.io/llamatop/screenshots/run-dark.webp" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="#"><img src="icon.svg" alt="" width="32" height="32" />llamatop</a>
+      <nav>
+        <a href="#features">Features</a><a href="#cards">Graphics cards</a><a href="#download">Download</a
+        ><a href="https://github.com/sigmaSd/llamatop">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero">
+        <img src="icon.svg" alt="" width="88" height="88" />
+        <h1>Your GGUF models,<br />run with llama.cpp, at one address.</h1>
+        <p class="lead">
+          llamatop finds the models already on your disk, starts each with your own llama.cpp build in a run
+          of its own, tells you whether it fits your graphics card, and hands it to pi or opencode.
+        </p>
+        <div class="cta">
+          <a class="button primary" id="primary" href="https://github.com/sigmaSd/llamatop/releases/latest"
+            >Download</a
+          >
+          <span class="note" id="primaryNote">Free and open source · Linux · Windows and macOS untested</span>
+        </div>
+      </section>
+
+      <figure class="shot">
+        <picture>
+          <source srcset="screenshots/run-light.webp" media="(prefers-color-scheme: light)" />
+          <img
+            src="screenshots/run-dark.webp"
+            alt="llamatop: a running model, its speed, and where llama.cpp would put it on the graphics card"
+            width="1600"
+            height="1000"
+          />
+        </picture>
+        <figcaption>
+          A running model, its speed, and where llama.cpp would put it on the card (sample data).
+        </figcaption>
+      </figure>
+
+      <section id="features">
+        <h2>What it does</h2>
+        <div class="grid">
+          <div>
+            <h3>Finds your models</h3>
+            <p>
+              In llama.cpp's and Hugging Face's download caches, LM Studio's folder, <code>~/models</code>,
+              and any folder you add. Their quantization, context length and vision projector, read from each
+              file.
+            </p>
+          </div>
+          <div>
+            <h3>Runs, not settings</h3>
+            <p>
+              A run is a model with its llama.cpp build, flags and environment. Duplicate one to try another
+              context size or cache type, and keep both.
+            </p>
+          </div>
+          <div>
+            <h3>Will it fit?</h3>
+            <p>
+              Before you start it, llama.cpp itself says what your graphics card would hold, what stays in the
+              computer's memory, and what <code>--fit</code> would change.
+            </p>
+          </div>
+          <div>
+            <h3>One address</h3>
+            <p>
+              <code>127.0.0.1:9931/v1</code>, OpenAI-compatible: each request goes to the run it names,
+              started on request if you let it. An exclusive run stops the others.
+            </p>
+          </div>
+          <div>
+            <h3>pi and opencode</h3>
+            <p>
+              Turn a run on for either and it's in their config at once, kept up to date. Nothing else in
+              their files is touched.
+            </p>
+          </div>
+          <div>
+            <h3>Your llama.cpp</h3>
+            <p>
+              The <code>llama-server</code> on your <code>PATH</code>, any other one, or a llama.cpp checkout.
+              llamatop never downloads anything.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <figure class="shot">
+        <img
+          src="screenshots/fit-dark.webp"
+          alt="A model too big for the graphics card as asked, and what llama.cpp's --fit would change"
+          width="1600"
+          height="1000"
+          loading="lazy"
+        />
+        <figcaption>
+          A 27B model at 64K context doesn't fit a 16 GB card as asked: <code>--fit</code> would keep 15
+          layers' experts in the computer's memory (sample data).
+        </figcaption>
+      </figure>
+
+      <section id="cards">
+        <h2>Graphics cards kept awake while a model runs</h2>
+        <p>
+          On Linux, a graphics card that isn't drawing a screen powers itself down after a few idle seconds.
+          First it copies everything it holds, your model, into the computer's memory, and back on the next
+          request: a slow first answer, and when memory is short, the system kills programs to make room.
+          While a model runs, llamatop keeps the cards awake, and lets them sleep again when the last one
+          stops.
+        </p>
+        <p>
+          Allowing it takes one password, once: llamatop adds a udev rule, and shows you the exact script
+          before your system asks.
+        </p>
+      </section>
+
+      <section id="download">
+        <h2>Download</h2>
+        <p class="note" id="version">
+          Latest release on <a href="https://github.com/sigmaSd/llamatop/releases/latest">GitHub</a>.
+        </p>
+        <div class="downloads">
+          <div class="os">
+            <h3>Linux</h3>
+            <div class="links" id="dl-linux">
+              <a href="https://github.com/sigmaSd/llamatop/releases/latest">Releases page</a>
+            </div>
+          </div>
+          <div class="os">
+            <h3>Windows <span class="untested">untested</span></h3>
+            <div class="links" id="dl-windows">
+              <a href="https://github.com/sigmaSd/llamatop/releases/latest">Releases page</a>
+            </div>
+          </div>
+          <div class="os">
+            <h3>macOS <span class="untested">untested</span></h3>
+            <div class="links" id="dl-mac">
+              <a href="https://github.com/sigmaSd/llamatop/releases/latest">Releases page</a>
+            </div>
+          </div>
+        </div>
+
+        <h3>What you need</h3>
+        <ul>
+          <li>
+            <b>llama.cpp</b>: a <code>llama-server</code> build for your graphics card (Vulkan, CUDA, ROCm,
+            Metal), from <a href="https://github.com/ggml-org/llama.cpp/releases">its releases</a> or your own
+            build.
+          </li>
+          <li><b>GGUF models</b>: the ones you already have, or any from Hugging Face.</li>
+        </ul>
+
+        <h3>Windows and macOS: untested</h3>
+        <p>
+          Both are built and their tests pass, but nobody has used them as apps yet.
+          <a href="https://github.com/sigmaSd/llamatop/issues">Tell us how they do</a>. Neither is signed with
+          a paid certificate, so your system asks once:
+        </p>
+        <ul>
+          <li>
+            <b>Windows:</b> if SmartScreen says “Windows protected your PC”, click <i>More info</i>, then
+            <i>Run anyway</i>.
+          </li>
+          <li>
+            <b>macOS:</b> open the .dmg and drag llamatop to Applications. The first time, right-click it and
+            choose <i>Open</i>. If macOS says the app “is damaged”, run
+            <code>xattr -dr com.apple.quarantine /Applications/llamatop.app</code> in Terminal.
+          </li>
+        </ul>
+        <p class="note">llamatop doesn't update itself yet: new versions are on the releases page.</p>
+      </section>
+    </main>
+
+    <footer>
+      llamatop is free software under the
+      <a href="https://github.com/sigmaSd/llamatop/blob/main/LICENSE">GPL-3.0</a> ·
+      <a href="https://github.com/sigmaSd/llamatop">Source</a> · Made by
+      <a href="https://sigmasd.github.io/">Bedis Nbiba</a> · No tracking, no cookies.
+    </footer>
+    <script src="downloads.js"></script>
+  </body>
+</html>

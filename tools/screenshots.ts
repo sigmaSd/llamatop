@@ -1,0 +1,135 @@
+// Screenshots of llamatop for the README, the release notes and the website: Electron offscreen (no window
+// shown), light and dark, at 2× for sharp text, on sample data (tools/sample.ts: made-up models, a stand-in
+// llama.cpp build), never the user's own. The scratch folder's path is shown as /home/alex.
+//   TMPDIR=~/dev/tmp npx electron tools/screenshots.ts [out-dir]      (default docs/screenshots)
+// Edit SHOTS for the release at hand. No top-level await before the app is ready: Electron would hang.
+
+import { app, BrowserWindow, nativeTheme } from "electron";
+import { type ChildProcess, spawn } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { stage } from "./sample.ts";
+
+interface Shot {
+  name: string;
+  /** The view to open (app/ui/main.ts View), by run name for a run. */
+  view: { kind: string; run?: string };
+  theme: "light" | "dark";
+  /** Runs started first (by name). */
+  start?: string[];
+  /** Scroll the main column to the element matching this selector. */
+  scrollTo?: string;
+}
+const SHOTS: Shot[] = [
+  { name: "run-dark", view: { kind: "run", run: "qwen3.5-9b" }, theme: "dark", start: ["qwen3.5-9b"] },
+  { name: "run-light", view: { kind: "run", run: "qwen3.5-9b" }, theme: "light" },
+  { name: "fit-dark", view: { kind: "run", run: "qwen3.8-27b" }, theme: "dark" },
+  { name: "fit-light", view: { kind: "run", run: "qwen3.8-27b" }, theme: "light" },
+  { name: "cards-dark", view: { kind: "settings" }, theme: "dark", scrollTo: '[data-f="keep-awake"]' },
+];
+const WIDTH = 1280,
+  HEIGHT = 800,
+  ZOOM = 2;
+const SAMPLE_HOME = "/home/alex";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const out = process.argv.slice(2).find((a) => !a.startsWith("-")) ?? join(ROOT, "docs", "screenshots");
+const dir = join(tmpdir(), "llamatop-sample");
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** llamatop (tools/dev.ts) on the sample data; resolves with the link it prints. */
+function startLlamatop(
+  home: string,
+  state: string,
+  bin: string,
+): Promise<{ link: string; child: ChildProcess }> {
+  const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string };
+  const child = spawn(
+    "node",
+    [join(ROOT, "tools", "dev.ts"), `--state=${state}`, `--version=${pkg.version}`],
+    {
+      // its HOME and PATH: the sample's models and build, not the user's
+      env: {
+        ...process.env,
+        HOME: home,
+        PATH: [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter),
+      },
+      stdio: ["ignore", "pipe", "inherit"],
+    },
+  );
+  return new Promise((resolve, reject) => {
+    child.once("exit", (code) => reject(new Error(`tools/dev.ts exited (${code})`)));
+    child.stdout?.on("data", (b: Buffer) => {
+      const m = /llamatop: (\S+)/.exec(b.toString());
+      if (m) resolve({ link: m[1], child });
+    });
+  });
+}
+
+async function main() {
+  const { home, state, bin } = stage(dir);
+  const { link, child } = await startLlamatop(home, state, bin);
+  try {
+    mkdirSync(out, { recursive: true });
+    const win = new BrowserWindow({
+      show: false,
+      width: WIDTH * ZOOM,
+      height: HEIGHT * ZOOM,
+      webPreferences: { offscreen: true, zoomFactor: ZOOM, sandbox: true, contextIsolation: true },
+    });
+    win.setContentSize(WIDTH * ZOOM, HEIGHT * ZOOM); // the constructor clamps the size to the screen's
+    await win.loadURL(link); // the ?k= key becomes the guard's cookie in this session
+    const origin = new URL(link).origin;
+    const js = <T>(code: string) => win.webContents.executeJavaScript(code) as Promise<T>;
+    const runs = await js<{ id: string; name: string }[]>(
+      `fetch("/api/state").then((r) => r.json()).then((s) => s.runs)`,
+    );
+    const id = (name: string) => runs.find((r) => r.name === name)?.id;
+
+    for (const shot of SHOTS) {
+      for (const name of shot.start ?? []) {
+        await js(
+          `fetch("/api/run-start", { method: "POST", headers: { "content-type": "application/json", "x-llamatop": "1" }, body: JSON.stringify({ id: ${JSON.stringify(id(name))} }) })`,
+        );
+        await sleep(2500); // loaded, its log written, a speed read from /metrics
+      }
+      nativeTheme.themeSource = shot.theme; // the page's prefers-color-scheme
+      const view = shot.view.run ? { kind: "run", id: id(shot.view.run) } : { kind: shot.view.kind };
+      await js(`sessionStorage.setItem("view", ${JSON.stringify(JSON.stringify(view))})`);
+      await win.loadURL(`${origin}/`);
+      await sleep(2000); // the state read, the fit asked, transitions settled
+      if (shot.scrollTo)
+        await js(
+          `document.querySelector(${JSON.stringify(shot.scrollTo)})?.scrollIntoView({ block: "start" })`,
+        );
+      // the scratch folder's path, as a reader's home folder
+      await js(`(() => {
+        const from = ${JSON.stringify(home)}, to = ${JSON.stringify(SAMPLE_HOME)}, short = ${JSON.stringify(home.replace(process.env.HOME ?? "", "~"))};
+        const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let n; (n = w.nextNode()); ) n.nodeValue = n.nodeValue.replaceAll(from, to).replaceAll(short, "~");
+        for (const i of document.querySelectorAll("input, textarea, option")) {
+          if (i.value) i.value = i.value.replaceAll(from, to);
+          if (i.placeholder) i.placeholder = i.placeholder.replaceAll(from, to).replaceAll(short, "~");
+        }
+      })()`);
+      await sleep(300);
+      const image = await win.webContents.capturePage();
+      const file = join(out, `${shot.name}.png`);
+      writeFileSync(file, image.toPNG());
+      console.log(file);
+    }
+  } finally {
+    child.kill("SIGTERM");
+  }
+  app.quit();
+}
+
+app
+  .whenReady()
+  .then(main)
+  .catch((e: Error) => {
+    console.error(e);
+    app.exit(1);
+  });

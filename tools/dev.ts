@@ -1,5 +1,5 @@
 // llamatop without Electron, for trying the window in a browser and for tests by hand:
-//   node tools/dev.ts --state=<folder> [--port=8787]
+//   node tools/dev.ts --state=<folder> [--port=8787] [--version=x.y.z]
 // starts the core (its own files in <folder>, never the real ones: but pi's and opencode's configs are still
 // the real ones unless changed in Settings) and the window's server, and prints a link that opens the page.
 // What needs the desktop shell (the folder dialog) does nothing here: type the path instead. `vp build`
@@ -24,7 +24,7 @@ if (!state) {
 }
 
 const core = new Core(state);
-core.appVersion = "dev";
+core.appVersion = arg("version") ?? "dev"; // --version=1.2.3: as a release shows it (screenshots)
 await core.init();
 const served = await serve(core, join(root, "app", "ui", "dist"), Number(arg("port") ?? 0));
 console.log(`llamatop: ${served.origin}/?k=${served.secret}`);

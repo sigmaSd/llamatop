@@ -1,0 +1,68 @@
+#!/usr/bin/env node
+// A stand-in llama-server for screenshots (tools/sample.ts): answers --version like a real build, writes a
+// load log like one, says ready after a moment, and serves /metrics with plausible speeds. Loads nothing.
+
+import { createServer } from "node:http";
+
+const args = process.argv.slice(2);
+if (args.includes("--version")) {
+  console.error("version: 1.1.0-dev (build 13020, commit 9a3f2c1)\nbuilt with GNU 15.2.1 for Linux x86_64");
+  process.exit(0);
+}
+const arg = (name) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+const port = Number(arg("--port"));
+const key = arg("--api-key");
+const model = String(arg("-m") ?? "")
+  .split("/")
+  .pop();
+const ctx = arg("-c") ?? "4096";
+const started = Date.now();
+
+const log = [
+  "ggml_vulkan: Found 1 Vulkan devices:",
+  "ggml_vulkan: 0 = AMD Radeon RX 7600 XT (RADV NAVI33) (radv) | uma: 0 | fp16: 1 | bf16: 0 | warp size: 64",
+  "build: 13020 (9a3f2c1) with GNU 15.2.1 for Linux x86_64",
+  "system info: n_threads = 6, n_threads_batch = 6, total_threads = 12",
+  `main: loading model`,
+  `llama_model_loader: loaded meta data from ${model}`,
+  "load_tensors: offloading output layer to GPU",
+  "load_tensors: offloaded 33/33 layers to GPU",
+  `llama_context: n_ctx         = ${ctx}`,
+  "llama_context: flash_attn    = auto -> enabled",
+  "llama_kv_cache: size = 1152.00 MiB, K (q8_0): 576.00 MiB, V (q8_0): 576.00 MiB",
+  "main: model loaded",
+  `main: server is listening on http://127.0.0.1:${port}`,
+  "srv  update_slots: all slots are idle",
+  "slot launch_slot_: id  0 | task 0 | processing task",
+  "slot print_timing: id  0 | task 0 | prompt eval time =    1874.31 ms /  3912 tokens (    0.48 ms per token,  2087.17 tokens per second)",
+  "slot print_timing: id  0 | task 0 |        eval time =   11023.66 ms /   412 tokens (   26.76 ms per token,    37.37 tokens per second)",
+  "srv  update_slots: all slots are idle",
+];
+log.forEach((line, i) => setTimeout(() => console.log(line), 40 * i));
+
+createServer((req, res) => {
+  if (req.headers.authorization !== `Bearer ${key}`) {
+    res.writeHead(401);
+    return res.end("{}");
+  }
+  if (req.url === "/health") {
+    const ready = Date.now() - started > 600;
+    res.writeHead(ready ? 200 : 503, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ status: ready ? "ok" : "loading model" }));
+  }
+  if (req.url === "/metrics") {
+    res.writeHead(200);
+    return res.end(
+      "llamacpp:prompt_tokens_total 3912\nllamacpp:prompt_seconds_total 1.87431\n" +
+        "llamacpp:tokens_predicted_total 412\nllamacpp:tokens_predicted_seconds_total 11.02366\n" +
+        "llamacpp:requests_processing 0\n",
+    );
+  }
+  res.writeHead(404);
+  res.end("{}");
+}).listen(port, "127.0.0.1");
+
+process.on("SIGTERM", () => process.exit(0));

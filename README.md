@@ -1,24 +1,58 @@
 # llamatop
 
-A desktop app for running GGUF models with llama.cpp.
+**Your GGUF models, run with llama.cpp, at one local address.** llamatop finds the models already on your disk,
+starts each in a *run* of its own (the model, the llama.cpp build, its flags), and hands them to pi or opencode.
 
-- **Models** are found, not managed: the `.gguf` files in llama.cpp's and Hugging Face's download caches,
-  `~/.lmstudio/models`, `~/models`, and any folder you add. Each file's header says what it is (model, mmproj,
-  LoRA adapter), its context length, its quantization, and roughly how much memory a run of it needs.
-- **Runs** are what you start: a model plus everything that changes how it behaves — the llama.cpp build,
-  its flags (a form for the common ones, a field for the rest), its environment. The same model can be in
-  many runs: duplicate one, change the context size or the build, and keep both.
-- **One address for every run**: a gateway on `127.0.0.1:9931/v1` (OpenAI-compatible) hands each request to
-  the run named in its `model`, starting it first if it's set to start on request. An *exclusive* run stops
-  the others, for models that don't fit together.
-- **pi and opencode**: turn a run on for either and it's in its config at once, kept up to date as you
-  change the run: llamatop writes a `llamatop` provider into `~/.pi/agent/models.json` or
-  `~/.config/opencode/opencode.json` — only that provider; the rest of the file stays as it was, and the file
-  from before llamatop first changed it is kept as `<file>.llamatop-backup`.
+**[Download](https://sigmasd.github.io/llamatop/)** · Linux (AppImage, .deb, .rpm) · Windows and macOS builds
+are made too, but **untested**: [tell us how they do](https://github.com/sigmaSd/llamatop/issues).
 
-Closing llamatop stops every model it started.
+![A running model in llamatop: its speed, and where llama.cpp would put it in the graphics card's memory](docs/screenshots/run-dark.png)
 
-## Running it
+*A running model, its speed, and where llama.cpp would put it on the card (sample data).*
+
+## What it does
+
+- **Models are found, not managed**: the `.gguf` files in llama.cpp's and Hugging Face's download caches,
+  `~/.lmstudio/models`, `~/models`, and any folder you add. Each file's header says what it is (model, vision
+  projector, LoRA adapter), its context length, its quantization, and roughly how much memory a run of it needs.
+- **Runs** are what you start: a model plus everything that changes how it behaves: the llama.cpp build, its
+  flags (a form for the common ones, a field for the rest), its environment. The same model can be in many runs:
+  duplicate one, change the context size or the build, and keep both.
+- **Will it fit?** Before you start a run, llama.cpp itself (`llama-fit-params`, beside `llama-server` in its
+  builds) says what each graphics card would hold, what stays in the computer's memory, and what `--fit` would
+  change to make it fit.
+- **One address for every run**: a gateway on `127.0.0.1:9931/v1` (OpenAI-compatible) hands each request to the
+  run named in its `model`, starting it first if it's set to start on request. An *exclusive* run stops the
+  others, for models that don't fit together.
+- **pi and opencode**: turn a run on for either and it's in its config at once, kept up to date as you change
+  the run. llamatop writes only its own `llamatop` provider into `~/.pi/agent/models.json` or
+  `~/.config/opencode/opencode.json`; the rest of the file stays as it was, and the file from before llamatop
+  first changed it is kept as `<file>.llamatop-backup`.
+- **Graphics cards kept awake while a model runs** (Linux): a card that powers down when idle first copies the
+  model it holds into the computer's memory, and back on the next request: a slow answer, and when memory is
+  short, programs killed to make room. Allowing it once adds a udev rule; llamatop shows the script before it
+  asks for your password.
+
+Closing llamatop stops every model it started. It never downloads anything: bring your own llama.cpp build (the
+one on your `PATH`, any `llama-server`, or a llama.cpp checkout) and your own models.
+
+![A model too big for the card: what --fit would change to make it fit](docs/screenshots/fit-dark.png)
+
+*A model too big for the card as asked: llama.cpp's `--fit` would keep 15 layers' experts in the computer's
+memory (sample data).*
+
+## Install
+
+From the [website](https://sigmasd.github.io/llamatop/) or the
+[latest release](https://github.com/sigmaSd/llamatop/releases/latest):
+
+- **Linux**: the AppImage (make it executable and run it), or the .deb / .rpm.
+- **Windows**: the setup .exe. Not signed: Windows asks before running it. *Untested.*
+- **macOS**: the .dmg (Apple chips or Intel). Not signed: open it once with right-click → Open. *Untested.*
+
+llamatop doesn't update itself yet: a new version is on the releases page.
+
+## Running it from this checkout
 
 ```sh
 vp install
@@ -31,4 +65,9 @@ vp run install-app  # build the AppImage and install it for this user (Linux)
 ## Developing
 
 `vp lint`, `vp test`. The tests start a stand-in llama-server (`tests/fake-llama-server.mjs`), never a real
-model. See AGENTS.md.
+model. Screenshots: `TMPDIR=~/dev/tmp npx electron tools/screenshots.ts` (sample data from `tools/sample.ts`).
+Releases: `docs/releases/v<version>.md` (hand-written notes), then a `v<version>` tag. See AGENTS.md.
+
+## License
+
+[GPL-3.0-or-later](LICENSE).
