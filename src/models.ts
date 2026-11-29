@@ -41,6 +41,9 @@ export interface ModelFile {
   mtp: number;
   /** KV cache per token of one such layer, in elements (its own context, besides the model's). */
   mtpKv: { k: number; v: number };
+  /** The token table's size in values (vocabulary × embedding width): llama.cpp keeps it in the computer's memory
+   * however many layers are on the card, so that much there is normal (0: the header doesn't say). */
+  tokenTable: number;
 }
 
 /** Where models usually are; the user's own folders are added to these. */
@@ -111,6 +114,13 @@ const num = (v: GgufValue | undefined) => (typeof v === "number" ? v : 0);
 const text = (v: GgufValue | undefined) => (typeof v === "string" ? v : "");
 
 /** What a header says about its file; null for a file that isn't worth showing (vocabulary only). */
+/** How many tokens the vocabulary has: the token list's length (read as a count when it's long). */
+function vocabSize(tokens: GgufValue | undefined): number {
+  if (Array.isArray(tokens)) return tokens.length;
+  if (tokens && typeof tokens === "object" && "arrayLength" in tokens) return tokens.arrayLength;
+  return 0;
+}
+
 export function describe(path: string, header: Awaited<ReturnType<typeof readGguf>>, size: number) {
   const m = header.meta;
   const arch = text(m["general.architecture"]);
@@ -169,6 +179,7 @@ export function describe(path: string, header: Awaited<ReturnType<typeof readGgu
     // Granite Switch puts a router there, not a layer that guesses: llama.cpp refuses it MTP (as in Inktyset)
     mtp: arch === "granite-switch" ? 0 : num(a("nextn_predict_layers")),
     mtpKv,
+    tokenTable: vocabSize(m["tokenizer.ggml.tokens"]) * embedding,
     tools: /\btools?\b/.test(template),
     reasoning: /<think>|reasoning|enable_thinking|thinking/i.test(template),
     mmproj: [],
@@ -239,7 +250,7 @@ export class ModelFinder {
         !seen ||
         seen.size !== info.size ||
         seen.mtime !== info.mtimeMs ||
-        (seen.model && seen.model.mtpKv === undefined)
+        (seen.model && (seen.model.mtpKv === undefined || seen.model.tokenTable === undefined))
       ) {
         let model: ModelFile | null = null;
         try {
@@ -288,6 +299,8 @@ export interface Estimate {
   kv: number;
   /** Guessing ahead (MTP): its layer's weights and its own KV cache; 0 when the run doesn't. */
   mtp: number;
+  /** The token table, at most (8-bit values): the part llama.cpp always keeps in the computer's memory. */
+  tokenTable: number;
   total: number;
   /** The tokens the KV cache is for (the model's own context when the run sets none). */
   tokens: number;
@@ -316,5 +329,6 @@ export function memoryEstimate(
     mtp && m.mtp > 0 && m.layers > 0
       ? (m.size / m.layers) * m.mtp + m.mtp * tokens * ((m.mtpKv?.k ?? 0) * bk + (m.mtpKv?.v ?? 0) * bv)
       : 0;
-  return { weights: m.size, mmproj, kv, mtp: guess, total: m.size + mmproj + kv + guess, tokens };
+  const tokenTable = (m.tokenTable ?? 0) * KV_BYTES.q8_0;
+  return { weights: m.size, mmproj, kv, mtp: guess, tokenTable, total: m.size + mmproj + kv + guess, tokens };
 }

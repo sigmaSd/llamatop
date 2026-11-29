@@ -81,6 +81,7 @@ test("models: the KV cache counts only attention layers, and sliding-window laye
     weights: 1000,
     mmproj: 300,
     mtp: 0,
+    tokenTable: 0,
     kv: 1000 * (512 * 2 + 512 * 2),
     total: 1300 + 1000 * (512 * 2 + 512 * 2),
     tokens: 1000,

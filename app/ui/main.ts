@@ -1079,7 +1079,7 @@ function askFit(run: RunView, key: string) {
  * part of it stays off the cards (every word then waits on the processor for that part), else one line. A few
  * hundred MB in the computer's memory is normal: llama.cpp keeps the token table there.
  */
-function hostView(f: Fit): Kid[] {
+function hostView(f: Fit, tokenTable: number): Kid[] {
   const onCards = f.devices.reduce((n, d) => n + d.model, 0);
   const off = f.host.model;
   const whole = onCards + off;
@@ -1093,8 +1093,10 @@ function hostView(f: Fit): Kid[] {
     return [
       h("p", { class: "sub", style: "margin-top: 6px" }, `Computer's memory: model ${mib(off)}, ${rest}.`),
     ];
-  // the token table alone (or not much more): on the card, as far as speed goes
-  if (off < 1024 && off < whole * 0.1)
+  // the token table alone: on the card, as far as speed goes. Its size from the header when known (with room for
+  // llama.cpp's rounding), else a guess: under 1 GB and a tenth of the model
+  const tableOnly = tokenTable > 0 ? off <= tokenTable + 64 : off < 1024 && off < whole * 0.1;
+  if (tableOnly)
     return [
       h(
         "p",
@@ -1305,7 +1307,7 @@ function memoryView(run: RunView) {
       f.devices.length
         ? null
         : h("p", { style: "margin-top: 10px" }, "No graphics card: all of it in the computer's memory."),
-      ...hostView(f),
+      ...hostView(f, (est?.tokenTable ?? 0) / MiB),
       fitNote(run, f, (est?.mtp ?? 0) / MiB),
       a.busy.length
         ? h(
