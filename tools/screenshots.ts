@@ -29,6 +29,7 @@ const SHOTS: Shot[] = [
   { name: "run-light", view: { kind: "run", run: "qwen3.5-9b" }, theme: "light" },
   { name: "fit-dark", view: { kind: "run", run: "qwen3.8-27b" }, theme: "dark" },
   { name: "fit-light", view: { kind: "run", run: "qwen3.8-27b" }, theme: "light" },
+  { name: "memory-dark", view: { kind: "run", run: "gemma-4-26b" }, theme: "dark", scrollTo: "#memory" },
   { name: "cards-dark", view: { kind: "settings" }, theme: "dark", scrollTo: '[data-f="keep-awake"]' },
   {
     name: "builds-dark",
