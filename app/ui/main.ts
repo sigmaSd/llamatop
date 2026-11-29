@@ -610,7 +610,15 @@ function liveView(run: RunView) {
       ? h(
           "p",
           { class: "note warn", style: "margin-top: 8px" },
-          "Flash attention is off: llama.cpp turned it off for this run (its log: “Flash Attention … not supported, set to disabled”), so attention is slower, more so as a conversation grows. A quantized V cache is a common reason: try the V cache at f16.",
+          "Flash attention is off: llama.cpp found no support for it on this card for this model (its log: “Flash Attention not supported, set to disabled”), so attention is slower, more so as a conversation grows.",
+        )
+      : null,
+    // without it every answer reads the whole cache the slots share: with one slot there's no one else's to read
+    st && up && st.warnings?.kvRowsOff && Number(run.options.parallel) !== 1
+      ? h(
+          "p",
+          { class: "note", style: "margin-top: 8px" },
+          "Each answer reads the whole cache its slots share: this llama.cpp build can't yet attend to each conversation's own part on this card. For one person (pi, opencode), Slots 1 (Speed) is faster, and gives that conversation the whole context.",
         )
       : null,
   );

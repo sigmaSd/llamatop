@@ -29,8 +29,9 @@ export interface Running {
   /** The last answer, from the server's log: tokens a second writing and reading its prompt, and how many of
    * MTP's guesses were kept (null: it doesn't guess). `now`: writing speed of an answer under way (0: none). */
   last: { writing: number; reading: number; kept: number | null; now: number } | null;
-  /** What the log said that's worth knowing: flash attention turned off by llama.cpp. */
-  warnings: { flashAttnOff: boolean };
+  /** What the log said that's worth knowing: flash attention turned off by llama.cpp; its variant over each
+   * sequence's own K/V rows off (Vulkan has none yet), so each answer attends to the whole shared cache. */
+  warnings: { flashAttnOff: boolean; kvRowsOff: boolean };
 }
 
 const LOG_LINES = 3000;
@@ -184,7 +185,7 @@ export class Processes {
       error: "",
       speed: { prompt: 0, predicted: 0, busy: 0 },
       last: null,
-      warnings: { flashAttnOff: false },
+      warnings: { flashAttnOff: false, kvRowsOff: false },
     };
     const proc = new Proc(info, child, () => this.#changed());
     // the key stays out of the log: the log is shown, and may be copied into a bug report
@@ -353,12 +354,12 @@ export function readLogLine(line: string, info: Pick<Running, "last" | "warnings
     info.last.now = round(+now[1]);
     return true;
   }
-  if (
-    /Flash Attention/i.test(line) &&
-    /not supported|set to disabled/i.test(line) &&
-    !info.warnings.flashAttnOff
-  ) {
-    info.warnings.flashAttnOff = true;
+  // llama-context.cpp resolves its fused ops by name: "<name> not supported, set to disabled"
+  const off = /: (Flash Attention(?: over K\/V rows)?) not supported, set to disabled/.exec(line);
+  if (off) {
+    const key = off[1] === "Flash Attention" ? "flashAttnOff" : "kvRowsOff";
+    if (info.warnings[key]) return false;
+    info.warnings[key] = true;
     return true;
   }
   return false;

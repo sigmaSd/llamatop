@@ -10,12 +10,19 @@ const LOG = `0.08.152.292 W resolve_fused_ops: layer 3 is assigned to device Vul
 0.59.812.302 I slot print_timing: id  0 | task 0 | draft acceptance = 0.64583 (   31 accepted /    48 generated), mean len =  2.94
 1.21.206.198 I slot print_timing: id  1 | task 44 | n_gen =    100, tg =  19.06 t/s, tg_3s =  19.25 t/s`;
 
-const fresh = (): Pick<Running, "last" | "warnings"> => ({ last: null, warnings: { flashAttnOff: false } });
+const fresh = (): Pick<Running, "last" | "warnings"> => ({
+  last: null,
+  warnings: { flashAttnOff: false, kvRowsOff: false },
+});
 
 test("log: the last answer's speeds, MTP's kept guesses, one under way, and flash attention turned off", () => {
   const info = fresh();
   for (const line of LOG.split("\n")) readLogLine(line, info);
-  expect(info.warnings.flashAttnOff).toBe(true);
+  // only the variant over K/V rows: flash attention itself is on
+  expect(info.warnings).toEqual({ flashAttnOff: false, kvRowsOff: true });
+  const off = fresh();
+  readLogLine("0.05.842.347 W resolve_fused_ops: Flash Attention not supported, set to disabled", off);
+  expect(off.warnings).toEqual({ flashAttnOff: true, kvRowsOff: false });
   // the last line: an answer under way, the finished one's figures kept
   expect(info.last).toEqual({ writing: 1.9, reading: 36.2, kept: 65, now: 19.1 });
   // it ends: its own figures, nothing under way
