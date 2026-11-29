@@ -12,9 +12,9 @@
 // And, as runs change, llamatop's own provider in pi's and opencode's configs (syncClients).
 
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Awake } from "./awake.ts";
 import * as llamacpp from "./llamacpp.ts";
 import { type Binary, Binaries, onPath, resolveBinary } from "./binaries.ts";
@@ -377,6 +377,15 @@ export class Core {
     return new Set(this.runs.filter((r) => r.id !== except).map((r) => r.name));
   }
 
+  /**
+   * The clients a new run is listed in: pi and opencode when they're installed (their config's folder exists),
+   * so a model made here can be picked there at once; never one that isn't (no config made for it).
+   */
+  installedClients(): Run["clients"] {
+    const has = (c: Client) => existsSync(dirname(this.configPath(c)));
+    return { pi: has("pi"), opencode: has("opencode") };
+  }
+
   /** A new run of the model at `path`, with nothing set: llama-server's own defaults. */
   createRun(path: string): Run {
     const m = this.model(path);
@@ -398,7 +407,7 @@ export class Core {
       env: {},
       onDemand: true,
       exclusive: false,
-      clients: { pi: false, opencode: false },
+      clients: this.installedClients(),
       caps: { tools: m.tools, reasoning: m.reasoning },
     };
     this.runs.push(run);
@@ -409,7 +418,7 @@ export class Core {
   /** The same run under another name: the way to try another setting without losing this one. */
   duplicateRun(id: string): Run {
     const src = this.run(id);
-    const copy: Run = structuredClone({ ...src, id: randomUUID(), clients: { pi: false, opencode: false } });
+    const copy: Run = structuredClone({ ...src, id: randomUUID(), clients: this.installedClients() });
     copy.name = nameFor(src.name, this.#names());
     this.runs.splice(this.runs.indexOf(src) + 1, 0, copy);
     this.#saveRuns();

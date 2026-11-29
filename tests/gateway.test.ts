@@ -2,8 +2,8 @@
 // requests routed by "model", streams passed through, the exclusive rule, and every process stopped at the end.
 
 import { FAKE_SERVER, fakeModel, scratch } from "./_env.ts";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { expect, test } from "vite-plus/test";
 import { Core } from "../src/core.ts";
 import { Processes } from "../src/processes.ts";
@@ -27,7 +27,7 @@ async function setup(name: string) {
       gatewayPort: 0,
       gatewayKey: "gw-key",
       defaultBinary: FAKE_SERVER,
-      configPaths: { pi: join(dir, "pi", "models.json"), opencode: join(dir, "opencode.json") },
+      configPaths: { pi: join(dir, "pi", "models.json"), opencode: join(dir, "opencode", "opencode.json") },
     }),
   );
   const fresh = new Core(state);
@@ -153,7 +153,7 @@ test("clients: a run turned on is in pi's config at once, and the config follows
     core.updateRun(alpha.id, { clients: { pi: true } });
     expect(read().providers.llamatop).toMatchObject({ baseUrl: core.gatewayUrl(), apiKey: "gw-key" });
     expect(read().providers.llamatop.models.map((m) => m.id)).toEqual(["Alpha-Q4_K_M"]);
-    expect(existsSync(join(dir, "opencode.json"))).toBe(false); // not turned on there
+    expect(existsSync(join(dir, "opencode", "opencode.json"))).toBe(false); // not turned on there
     expect(core.clients.pi).toMatchObject({ listed: ["Alpha-Q4_K_M"], error: "" });
 
     core.updateRun(alpha.id, { name: "alpha-8k", options: { ctx: 8192 } });
@@ -182,6 +182,20 @@ test("runs: a new run gets the default context (32K), or its model's own when th
     expect(core.duplicateRun(long.id).options.ctx).toBe(32768); // a copy keeps its own
     expect(core.createRun(long.model).options.ctx).toBe(65536);
     await expect(core.setSettings({ defaultContext: 10 })).rejects.toThrow(/512 or more/);
+  } finally {
+    await core.stop();
+  }
+});
+
+test("runs: a new run is listed in pi and opencode when they're installed, never made up for one that isn't", async () => {
+  const { core, alpha } = await setup("installed-clients");
+  try {
+    const folder = (c: "pi" | "opencode") => dirname(core.configPath(c));
+    rmSync(folder("pi"), { recursive: true, force: true });
+    mkdirSync(folder("opencode"), { recursive: true });
+    expect(core.createRun(alpha.model).clients).toEqual({ pi: false, opencode: true });
+    mkdirSync(folder("pi"), { recursive: true });
+    expect(core.duplicateRun(alpha.id).clients).toEqual({ pi: true, opencode: true });
   } finally {
     await core.stop();
   }
