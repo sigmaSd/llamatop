@@ -2,6 +2,7 @@
 // A stand-in llama-server for screenshots (tools/sample.ts): answers --version like a real build, writes a
 // load log like one, says ready after a moment, and serves /metrics with plausible speeds. Loads nothing.
 
+import { statSync } from "node:fs";
 import { createServer } from "node:http";
 
 const args = process.argv.slice(2);
@@ -25,6 +26,21 @@ const model = String(arg("-m") ?? "")
 const ctx = arg("-c") ?? "4096";
 const started = Date.now();
 
+// where it went, as llama-server -lv 4 says (llamatop's "Where it is"): the token table in RAM, the rest on the
+// card up to 11.7 GB, any more in RAM too
+const modelMiB = Math.round(statSync(String(arg("-m"))).size / 2 ** 20);
+const onCard = Math.min(modelMiB - 400, 11980);
+const ctxMiB = Math.round((Number(arg("-c") ?? 4096) / 1024) * 32);
+const placement = [
+  "load_tensors: loading model tensors, this can take a while... (load_mode = mmap)",
+  `load_tensors: offloaded ${onCard < modelMiB - 400 ? 41 : 49}/49 layers to GPU`,
+  `load_tensors:   CPU_Mapped model buffer size =  ${(modelMiB - onCard).toFixed(2)} MiB`,
+  `load_tensors:      Vulkan0 model buffer size =  ${onCard.toFixed(2)} MiB`,
+  `llama_kv_cache:    Vulkan0 KV buffer size =  ${ctxMiB.toFixed(2)} MiB`,
+  "sched_reserve:    Vulkan0 compute buffer size =   612.00 MiB",
+  "sched_reserve: Vulkan_Host compute buffer size =   84.00 MiB",
+  ...(args.includes("--mmproj") ? ["load_hparams: model size:         876.00 MiB"] : []),
+];
 const log = [
   "ggml_vulkan: Found 1 Vulkan devices:",
   "ggml_vulkan: 0 = AMD Radeon RX 7600 XT (RADV NAVI33) (radv) | uma: 0 | fp16: 1 | bf16: 0 | warp size: 64",
@@ -33,7 +49,7 @@ const log = [
   `main: loading model`,
   `llama_model_loader: loaded meta data from ${model}`,
   "load_tensors: offloading output layer to GPU",
-  "load_tensors: offloaded 33/33 layers to GPU",
+  ...placement,
   `llama_context: n_ctx         = ${ctx}`,
   "llama_context: flash_attn    = auto -> enabled",
   "llama_kv_cache: size = 1152.00 MiB, K (q8_0): 576.00 MiB, V (q8_0): 576.00 MiB",

@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { readLogLine, type Running } from "../src/processes.ts";
+import { emptyPlacement, readLogLine, type Running } from "../src/processes.ts";
 
 // llama-server's log (a Vulkan build, Qwen3.8 27B with MTP, November 2026): two answers at once, then one alone
 const LOG = `0.08.152.292 W resolve_fused_ops: layer 3 is assigned to device Vulkan1 but Flash Attention over K/V rows is assigned to device CPU (usually due to missing support)
@@ -10,9 +10,10 @@ const LOG = `0.08.152.292 W resolve_fused_ops: layer 3 is assigned to device Vul
 0.59.812.302 I slot print_timing: id  0 | task 0 | draft acceptance = 0.64583 (   31 accepted /    48 generated), mean len =  2.94
 1.21.206.198 I slot print_timing: id  1 | task 44 | n_gen =    100, tg =  19.06 t/s, tg_3s =  19.25 t/s`;
 
-const fresh = (): Pick<Running, "last" | "warnings"> => ({
+const fresh = (): Pick<Running, "last" | "warnings" | "placement"> => ({
   last: null,
   warnings: { flashAttnOff: false, kvRowsOff: false },
+  placement: emptyPlacement(),
 });
 
 test("log: the last answer's speeds, MTP's kept guesses, one under way, and flash attention turned off", () => {
@@ -44,4 +45,30 @@ test("a server's launch: the same settings give the same key, any change another
   expect(launchKey("/b/llama-server", ["-m", "/m.gguf", "-c", "4096"], { A: "1", B: "2" })).toBe(key);
   expect(launchKey("/b/llama-server", ["-m", "/m.gguf", "-c", "8192"], { A: "1", B: "2" })).not.toBe(key);
   expect(launchKey("/b/llama-server", ["-m", "/m.gguf", "-c", "4096"], { A: "1" })).not.toBe(key);
+});
+
+test("log: where a running server put things, per buffer type (llama-server -lv 4, Qwen3.5 4B next to another model)", () => {
+  const info = fresh();
+  const log = `load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
+load_tensors: offloaded 29/33 layers to GPU
+load_tensors:   CPU_Mapped model buffer size =   772.43 MiB
+load_tensors:      Vulkan1 model buffer size =  2328.39 MiB
+llama_kv_cache:        CPU KV buffer size =    16.00 MiB
+llama_kv_cache:    Vulkan1 KV buffer size =   112.00 MiB
+llama_memory_recurrent:    Vulkan1 RS buffer size =    43.97 MiB
+sched_reserve:    Vulkan1 compute buffer size =    94.67 MiB
+sched_reserve: Vulkan_Host compute buffer size =    30.13 MiB
+load_hparams: model size:         876.00 MiB
+alloc_compute_meta:    Vulkan1 compute buffer size =   12.50 MiB`;
+  for (const line of log.split("\n")) readLogLine(`0.01.000.000 I ${line}`, info);
+  expect(info.placement).toEqual({
+    layers: { on: 29, of: 33 },
+    model: { CPU_Mapped: 772.43, Vulkan1: 2328.39 },
+    context: { CPU: 16, Vulkan1: 155.97 },
+    compute: { Vulkan1: 107.17, Vulkan_Host: 30.13 },
+    vision: 876,
+  });
+  // a new load (--fit's trial, or a restart) starts afresh
+  readLogLine("load_tensors: loading model tensors, this can take a while...", info);
+  expect(info.placement.model).toEqual({});
 });

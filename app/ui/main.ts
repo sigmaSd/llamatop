@@ -11,6 +11,7 @@ import "./desktop.ts";
 import type { Core } from "../../src/core.ts";
 import type { Fit } from "../../src/fit.ts";
 import { OPTIONS, type Option } from "../../src/runs.ts";
+import { isHostBuffer } from "../../src/processes.ts";
 
 type State = ReturnType<Core["state"]>;
 type RunView = State["runs"][number];
@@ -1187,6 +1188,72 @@ function hostView(f: Fit, tokenTable: number): Kid[] {
 }
 
 /**
+ * Where a running run really is, from its server's log (src/processes.ts Placement): each card's share of the
+ * model, context and compute, and how much of the model stays in the computer's memory beyond the token table.
+ */
+function placementView(run: RunView, est: RunView["memory"]): Kid[] {
+  const p = run.status?.placement;
+  const has = (r: Record<string, number> | undefined) => !!r && Object.keys(r).length > 0;
+  if (!p || !has(p.model))
+    return [
+      h(
+        "p",
+        { class: "sub working" },
+        run.status?.phase === "loading"
+          ? "Loading: shown once it has loaded."
+          : "Its log doesn't say (it was started by an older llamatop, or with a verbosity of its own): restart it to see.",
+      ),
+    ];
+  const MiB = 2 ** 20;
+  const names = [...new Set([...Object.keys(p.model), ...Object.keys(p.context), ...Object.keys(p.compute)])];
+  const cards = names.filter((n) => !isHostBuffer(n));
+  const hostSum = (r: Record<string, number>) =>
+    Object.entries(r).reduce((n, [k, v]) => n + (isHostBuffer(k) ? v : 0), 0);
+  // the card's size, from llama.cpp's last plan for this run if there is one (else the bar is what it uses)
+  const planned = fits.get(run.id)?.answer?.fit?.devices ?? [];
+  const devices = cards.map((name, i) => ({
+    name,
+    total: planned.find((d) => d.name.startsWith(name))?.total ?? 0,
+    free: 0,
+    model: p.model[name] ?? 0,
+    context: p.context[name] ?? 0,
+    compute: p.compute[name] ?? 0,
+    vision: i === 0 && run.mmproj ? p.vision : 0, // on the first card unless --no-mmproj-offload
+  }));
+  const fitLike = {
+    devices,
+    host: { model: hostSum(p.model), context: hostSum(p.context), compute: hostSum(p.compute) },
+    layers: null,
+  } as unknown as Fit;
+  const layers = p.layers ? `${p.layers.on} of ${p.layers.of} layers on the card. ` : "";
+  return [
+    ...devices.flatMap((d) => {
+      const parts: [string, string, number][] = [
+        ["model", "model", d.model],
+        ["context", "context", d.context],
+        ["scratch", "compute", d.compute],
+        ["vision", "vision", d.vision],
+      ];
+      const used = parts.reduce((n, [, , x]) => n + x, 0);
+      return [
+        h(
+          "p",
+          { style: "margin-top: 10px" },
+          h("b", null, d.total ? `${d.name}: ${mib(used)} of ${mib(d.total)}` : `${d.name}: ${mib(used)}`),
+          h("span", { class: "sub" }, " · from its log"),
+        ),
+        ...bar(parts, d.total || used),
+      ];
+    }),
+    cards.length
+      ? null
+      : h("p", { style: "margin-top: 10px" }, "No graphics card: all of it in the computer's memory."),
+    layers ? h("p", { class: "sub", style: "margin-top: 6px" }, layers.trim()) : null,
+    ...hostView(fitLike, (est?.tokenTable ?? 0) / MiB),
+  ];
+}
+
+/**
  * What --fit would change, in words: when the run as asked fits the card but not with the margin --fit keeps free
  * (1 GB by default), that's said, with what to free or how to lower the margin; MTP's part (not in llama.cpp's
  * figures) is counted too.
@@ -1327,6 +1394,16 @@ function memoryView(run: RunView) {
         unsizedNote(run, est.tokens),
       )
     : h("p", { class: "sub" }, "The model file is missing.");
+
+  // running: where it really is, from its own log, instead of a plan made with its memory already taken
+  const st = run.status;
+  if (st && (st.phase === "loading" || st.phase === "ready"))
+    return h(
+      "div",
+      { class: "card", id: "memory" },
+      estimate,
+      h("div", { class: "fit" }, h("p", { class: "fit-title" }, "Where it is"), ...placementView(run, est)),
+    );
 
   const had = fits.get(run.id);
   const key = fitKey(run);

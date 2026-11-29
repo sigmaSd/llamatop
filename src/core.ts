@@ -792,6 +792,7 @@ export class Core {
                 error: p.error,
                 speed: p.speed,
                 last: p.last,
+                placement: p.placement,
                 warnings: p.warnings,
               }
             : null,

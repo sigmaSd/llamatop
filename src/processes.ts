@@ -12,6 +12,31 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { type Can, type Run, runArgs, serverArgs } from "./runs.ts";
 
+/**
+ * Where a running server put things, as its log says (llama.cpp prints these at -lv 4): layers on the cards, and the
+ * model, its context (KV cache, recurrent state) and its compute buffers per buffer type in MiB. A buffer type named
+ * CPU… or …_Host is the computer's memory; any other (Vulkan1, CUDA0, Metal…) a card. The vision model's size, when
+ * there is one (on the card unless --no-mmproj-offload).
+ */
+export interface Placement {
+  layers: { on: number; of: number } | null;
+  model: Record<string, number>;
+  context: Record<string, number>;
+  compute: Record<string, number>;
+  vision: number;
+}
+
+export const emptyPlacement = (): Placement => ({
+  layers: null,
+  model: {},
+  context: {},
+  compute: {},
+  vision: 0,
+});
+
+/** A buffer type in the computer's memory (CPU, CPU_Mapped, CPU_REPACK, Vulkan_Host, CUDA_Host…). */
+export const isHostBuffer = (name: string) => /^CPU/i.test(name) || /_Host$/i.test(name);
+
 export type Phase = "loading" | "ready" | "stopping" | "stopped" | "failed";
 
 export interface Running {
@@ -31,6 +56,8 @@ export interface Running {
   /** The last answer, from the server's log: tokens a second writing and reading its prompt, and how many of
    * MTP's guesses were kept (null: it doesn't guess). `now`: writing speed of an answer under way (0: none). */
   last: { writing: number; reading: number; kept: number | null; now: number } | null;
+  /** Where it really is, from its log (-lv 4): see Placement. */
+  placement: Placement;
   /** What the log said that's worth knowing: flash attention turned off by llama.cpp; its variant over each
    * sequence's own K/V rows off (Vulkan has none yet), so each answer attends to the whole shared cache. */
   warnings: { flashAttnOff: boolean; kvRowsOff: boolean };
@@ -171,6 +198,14 @@ export class Processes {
     const port = await freePort();
     const key = randomUUID().replaceAll("-", "");
     const args = [...runArgs(run, opts.can), ...serverArgs(port, key)];
+    // the log at -lv 4 says where everything went (Placement), unless the run sets a verbosity of its own
+    if (
+      !args.some(
+        (a) =>
+          a === "-lv" || a === "--verbosity" || a === "--log-verbosity" || a === "-v" || a === "--verbose",
+      )
+    )
+      args.push("-lv", "4");
     const child = spawn(binary, args, {
       env: { ...process.env, ...run.env },
       stdio: ["ignore", "pipe", "pipe"],
@@ -189,6 +224,7 @@ export class Processes {
       speed: { prompt: 0, predicted: 0, busy: 0 },
       last: null,
       warnings: { flashAttnOff: false, kvRowsOff: false },
+      placement: emptyPlacement(),
     };
     const proc = new Proc(info, child, () => this.#changed());
     // the key stays out of the log: the log is shown, and may be copied into a bug report
@@ -332,7 +368,34 @@ function lastError(lines: string[]): string {
  * 0.85778 (…)"), the speed of one under way ("n_gen = 100, tg = 19.06 t/s"), and flash attention turned off.
  * True when something changed.
  */
-export function readLogLine(line: string, info: Pick<Running, "last" | "warnings">): boolean {
+export function readLogLine(line: string, info: Pick<Running, "last" | "warnings" | "placement">): boolean {
+  // where things went: a model load starts afresh (--fit's trial loads come before the real one)
+  if (/load_tensors: loading model tensors/.test(line)) {
+    info.placement = { ...emptyPlacement(), vision: info.placement.vision };
+    return true;
+  }
+  const layers = /offloaded (\d+)\/(\d+) layers to GPU/.exec(line);
+  if (layers) {
+    info.placement.layers = { on: +layers[1], of: +layers[2] };
+    return true;
+  }
+  const buffer = /\s(\S+) (model|KV|RS|compute) buffer size =\s*([\d.]+) MiB/.exec(line);
+  if (buffer) {
+    const [, where, kind, mib] = buffer;
+    const into =
+      kind === "model"
+        ? info.placement.model
+        : kind === "compute"
+          ? info.placement.compute
+          : info.placement.context;
+    into[where] = (into[where] ?? 0) + Number(mib);
+    return true;
+  }
+  const vision = /: model size:\s+([\d.]+) MiB/.exec(line); // the vision model (mtmd); llama's own says GiB
+  if (vision) {
+    info.placement.vision = Number(vision[1]);
+    return true;
+  }
   const tps = /tokens \(\s*[\d.]+ ms per token,\s*([\d.]+) tokens per second\)/.exec(line);
   const round = (n: number) => Math.round(n * 10) / 10;
   if (tps && /\bprompt eval time =/.test(line)) {
