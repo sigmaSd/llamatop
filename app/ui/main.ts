@@ -1075,6 +1075,58 @@ function askFit(run: RunView, key: string) {
 
 /** A bar of parts on a whole, with its legend. */
 /**
+ * The model's split between the cards and the computer's memory, as llama.cpp would load it: a bar when a real
+ * part of it stays off the cards (every word then waits on the processor for that part), else one line. A few
+ * hundred MB in the computer's memory is normal: llama.cpp keeps the token table there.
+ */
+function hostView(f: Fit): Kid[] {
+  const onCards = f.devices.reduce((n, d) => n + d.model, 0);
+  const off = f.host.model;
+  const whole = onCards + off;
+  const layers = f.layers
+    ? f.layers.partial
+      ? ` ${f.layers.total} layers on the card, ${f.layers.partial} of them with experts in the computer's memory.`
+      : ` ${f.layers.total} layers on the card.`
+    : "";
+  const rest = `context ${mib(f.host.context)}, compute ${mib(f.host.compute)}`;
+  if (!f.devices.length)
+    return [
+      h("p", { class: "sub", style: "margin-top: 6px" }, `Computer's memory: model ${mib(off)}, ${rest}.`),
+    ];
+  // the token table alone (or not much more): on the card, as far as speed goes
+  if (off < 1024 && off < whole * 0.1)
+    return [
+      h(
+        "p",
+        { class: "sub", style: "margin-top: 6px" },
+        off > 0
+          ? `All of the model's layers on the card.${layers} Computer's memory: the token table (${mib(off)}, always kept there), ${rest}.`
+          : `All of the model on the card.${layers} Computer's memory: ${rest}.`,
+      ),
+    ];
+  const share = Math.round((off / whole) * 100);
+  return [
+    h(
+      "p",
+      { style: "margin-top: 10px" },
+      h("b", null, `The model: ${mib(onCards)} on the card, ${mib(off)} in the computer's memory`),
+    ),
+    ...bar(
+      [
+        ["model", "on the card", onCards],
+        ["host", "in the computer's memory", off],
+      ],
+      whole,
+    ),
+    h(
+      "p",
+      { class: "note warn" },
+      `${share}% of the model stays in the computer's memory: every word waits on the processor for that part, so it writes much slower than on the card alone.${layers} Computer's memory also holds ${rest}.`,
+    ),
+  ];
+}
+
+/**
  * What --fit would change, in words: when the run as asked fits the card but not with the margin --fit keeps free
  * (1 GB by default), that's said, with what to free or how to lower the margin; MTP's part (not in llama.cpp's
  * figures) is counted too.
@@ -1253,18 +1305,7 @@ function memoryView(run: RunView) {
       f.devices.length
         ? null
         : h("p", { style: "margin-top: 10px" }, "No graphics card: all of it in the computer's memory."),
-      h(
-        "p",
-        { class: "sub", style: "margin-top: 6px" },
-        `Computer's memory: model ${mib(f.host.model)}, context ${mib(f.host.context)}, compute ${mib(f.host.compute)}.`,
-        f.layers
-          ? f.layers.partial
-            ? ` ${f.layers.total} layers on the card, ${f.layers.partial} of them with experts in the computer's memory.`
-            : ` ${f.layers.total} layers on the card.`
-          : f.devices.length
-            ? " All of the model on the card."
-            : "",
-      ),
+      ...hostView(f),
       fitNote(run, f, (est?.mtp ?? 0) / MiB),
       a.busy.length
         ? h(

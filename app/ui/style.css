@@ -533,6 +533,9 @@ details > summary {
 :is(.bar, .legend) .scratch {
   background: var(--warn);
 }
+:is(.bar, .legend) .host {
+  background: var(--danger);
+}
 :is(.bar, .legend) .vision {
   background: var(--vision);
 }
