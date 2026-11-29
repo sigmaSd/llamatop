@@ -16,6 +16,8 @@ export interface Binary {
   fromPath: boolean;
   /** It takes --spec-type draft-mtp (a model with the layer for it then writes about twice as fast). */
   mtp: boolean;
+  /** llamatop downloaded it (src/llamacpp.ts). */
+  downloaded?: boolean;
 }
 
 const runnable = (p: string) => {

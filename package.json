@@ -1,6 +1,6 @@
 {
   "name": "llamatop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Find your GGUF models, start them with llama.cpp in runs of their own, and hand them to pi or opencode",
   "homepage": "https://sigmasd.github.io/llamatop/",

@@ -70,6 +70,7 @@ async function main() {
 
   const core = new Core(join(app.getPath("userData"), "state"));
   core.appVersion = app.getVersion();
+  core.autoGetLlamaCpp = true; // no llama-server anywhere: llama.cpp's own build is downloaded (src/llamacpp.ts)
   const pick = async (title: string, properties: ("openDirectory" | "openFile" | "showHiddenFiles")[]) => {
     const options = { title, defaultPath: app.getPath("home"), properties };
     const r = mainWindow

@@ -36,8 +36,11 @@ are made too, but **untested**: [tell us how they do](https://github.com/sigmaSd
   short, programs killed to make room. Allowing it once adds a udev rule; llamatop shows the script before it
   asks for your password.
 
-Closing llamatop stops every model it started. It never downloads anything: bring your own llama.cpp build (the
-one on your `PATH`, any `llama-server`, or a llama.cpp checkout) and your own models.
+Closing llamatop stops every model it started. **No llama.cpp yet?** On first start llamatop downloads llama.cpp's
+newest build for your system (Vulkan on Linux and Windows, Metal on macOS) from its GitHub releases, checks it
+against the published SHA-256, and offers updates in Settings. A build of your own (on your `PATH`, any
+`llama-server`, or a llama.cpp checkout, for CUDA or ROCm) comes first. It downloads nothing else: bring your
+own models.
 
 ![A model too big for the card: what --fit would change to make it fit](docs/screenshots/fit-dark.png)
 

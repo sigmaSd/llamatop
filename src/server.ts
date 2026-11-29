@@ -61,6 +61,9 @@ function actions(core: Core): Record<string, (b: Record<string, unknown>) => unk
     "client-remove-provider": (b) => core.removeProvider(client(b.client), str(b.id)),
     settings: (b) => core.setSettings(b),
     "cards-allow": () => core.allowCards(),
+    // not waited for: the window follows the download through the change notices
+    "llamacpp-get": () => void core.getLlamaCpp(),
+    "llamacpp-check": () => core.checkLlamaCpp(),
     "folder-add": (b) => core.addFolder(str(b.path)),
     "folder-remove": (b) => core.removeFolder(str(b.path)),
     "binary-add": (b) => core.addBinary(str(b.path)),

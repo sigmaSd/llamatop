@@ -8,6 +8,7 @@
 //   models.json     the model files' headers read so far (so a launch doesn't read them again)
 //   pids.json       the llama-servers running, to stop them after a crash (src/processes.ts)
 //   awake.json      the graphics cards kept awake, to put them back after a crash (src/awake.ts)
+//   llama.cpp/      the llama.cpp build llamatop downloaded, if it did (src/llamacpp.ts)
 // And, as runs change, llamatop's own provider in pi's and opencode's configs (syncClients).
 
 import { randomUUID } from "node:crypto";
@@ -15,6 +16,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Awake } from "./awake.ts";
+import * as llamacpp from "./llamacpp.ts";
 import { type Binary, Binaries, onPath, resolveBinary } from "./binaries.ts";
 import {
   type Client,
@@ -134,6 +136,7 @@ export class Core {
     this.settings.configPaths = { pi: paths.pi ?? "", opencode: paths.opencode ?? "" };
     this.runs = readJson<Run[]>(join(dir, "runs.json"), []);
     this.#finder.load(readJson(join(dir, "models.json"), []));
+    this.#llamaDir = join(dir, "llama.cpp");
     this.awake = new Awake(join(dir, "awake.json"));
     this.processes = new Processes(join(dir, "pids.json"), () => {
       this.#holdCards();
@@ -169,9 +172,73 @@ export class Core {
     if (reaped) console.log(`Stopped ${reaped} llama-server(s) left running by a previous llamatop`);
     await this.startGateway();
     await this.scan();
+    if (this.autoGetLlamaCpp && llamacpp.supported()) {
+      // first start (no working llama-server anywhere): get one; else only see whether a newer one is out
+      if (!this.binaries.some((b) => b.ok)) void this.getLlamaCpp();
+      else if (llamacpp.installed(this.#llamaDir)) void this.checkLlamaCpp();
+    }
+  }
+
+  // ------------------------------------------------------------------ llama.cpp from its releases
+
+  /** Download llama.cpp by itself when no working build is found (the app does; tests and tools/dev.ts don't). */
+  autoGetLlamaCpp = false;
+  readonly #llamaDir: string;
+  #latest: llamacpp.Build | null = null;
+  #getting: AbortController | null = null;
+  llamaJob: llamacpp.Progress | null = null;
+  llamaError = "";
+
+  /** Asks GitHub for the newest build (for Settings' Update button); a failure is only noted. */
+  async checkLlamaCpp() {
+    try {
+      this.#latest = await llamacpp.latestBuild(AbortSignal.timeout(15_000));
+      this.llamaError = "";
+    } catch (e) {
+      this.llamaError = `Could not ask GitHub for llama.cpp's newest build: ${(e as Error).message}`;
+    }
+    this.changed();
+  }
+
+  /** Download the newest build for this system and use it (the builds are looked at again). */
+  async getLlamaCpp() {
+    if (this.#getting) return;
+    this.#getting = new AbortController();
+    this.llamaJob = { phase: "download", done: 0, total: 0 };
+    this.llamaError = "";
+    this.changed();
+    try {
+      const build = await llamacpp.latestBuild(this.#getting.signal);
+      if (!build) throw new Error(`llama.cpp publishes no build for this system (${llamacpp.PLATFORM})`);
+      this.#latest = build;
+      await llamacpp.install(
+        this.#llamaDir,
+        build,
+        (p) => {
+          this.llamaJob = p;
+          this.changed();
+        },
+        this.#getting.signal,
+      );
+      await this.#listBuilds();
+    } catch (e) {
+      this.llamaError = (e as Error).message;
+    } finally {
+      this.#getting = null;
+      this.llamaJob = null;
+      this.changed();
+    }
+  }
+
+  /** The builds: the PATH's, the user's own, then the one llamatop downloaded (theirs come first). */
+  async #listBuilds() {
+    const got = llamacpp.installed(this.#llamaDir);
+    const list = await this.#builds.list([...this.settings.binaries, ...(got ? [got.server] : [])]);
+    this.binaries = list.map((b) => ({ ...b, downloaded: b.path === got?.server }));
   }
 
   async stop() {
+    this.#getting?.abort();
     await this.processes.stopAll();
     this.#cardsWanted = false;
     this.awake.hold(false);
@@ -217,7 +284,7 @@ export class Core {
     try {
       this.models = await this.#finder.find(this.folders());
       writeJson(join(this.dir, "models.json"), this.#finder.dump());
-      this.binaries = await this.#builds.list(this.settings.binaries);
+      await this.#listBuilds();
       // a run with no context set tells clients its model's: known once the models are read
       this.syncClients();
     } finally {
@@ -649,6 +716,14 @@ export class Core {
       commonFolders: commonFolders(),
       defaultBinary: this.binaryFor({ binary: "" } as Run),
       binaries: this.binaries,
+      llamacpp: {
+        supported: llamacpp.supported(),
+        tag: llamacpp.installed(this.#llamaDir)?.tag ?? "",
+        latest: this.#latest?.tag ?? "",
+        size: this.#latest?.size ?? 0,
+        job: this.llamaJob,
+        error: this.llamaError,
+      },
       models: this.models,
       runs: this.runs.map((run) => {
         const p = this.processes.get(run.id);

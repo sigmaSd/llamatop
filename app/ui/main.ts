@@ -330,6 +330,93 @@ function homeView() {
       { style: "margin-top: 14px" },
       h("button", { class: "go", onclick: () => go({ kind: "new" }) }, icon("plus"), "New run"),
     ),
+    // first start: llama.cpp on its way, or why it isn't
+    s.llamacpp.job || (s.llamacpp.error && !s.binaries.some((b) => b.ok))
+      ? h("div", { class: "card", style: "margin-top: 24px; text-align: left" }, ...llamaCppStatus())
+      : null,
+  );
+}
+
+/** llama.cpp being downloaded (src/llamacpp.ts): how far, or what went wrong. */
+function llamaCppStatus(): Kid[] {
+  const l = state!.llamacpp;
+  if (l.job) {
+    const { phase, done, total } = l.job;
+    const what =
+      phase === "download"
+        ? total
+          ? `Downloading llama.cpp ${l.latest}: ${GB(done)} of ${GB(total)}`
+          : "Asking GitHub for llama.cpp's newest build…"
+        : phase === "verify"
+          ? "Checking the download…"
+          : "Unpacking…";
+    return [
+      h("p", { style: "margin: 0 0 8px" }, what),
+      h(
+        "div",
+        { class: "bar" },
+        h("span", {
+          style: `width: ${total ? Math.round((done / total) * 100) : 0}%; background: var(--accent)`,
+        }),
+      ),
+    ];
+  }
+  if (l.error)
+    return [
+      h(
+        "p",
+        { class: "note warn row", style: "margin: 0" },
+        h("span", { class: "grow" }, l.error),
+        h("button", { onclick: () => act(() => post("llamacpp-get")) }, "Try again"),
+      ),
+    ];
+  return [];
+}
+
+/** Settings → llama.cpp builds: the build llamatop downloads from llama.cpp's releases, and its updates. */
+function llamaCppCard() {
+  const s = state!;
+  const l = s.llamacpp;
+  if (!l.supported) return null;
+  const newer = l.latest && l.latest !== l.tag;
+  const lead = l.tag
+    ? newer
+      ? `llamatop's llama.cpp is ${l.tag}; ${l.latest} is out.`
+      : l.latest
+        ? `llamatop's llama.cpp is ${l.tag}, the newest.`
+        : `llamatop's llama.cpp is ${l.tag}.`
+    : "llamatop can download llama.cpp's newest build for this system (Vulkan, or Metal on a Mac), checked before use.";
+  return h(
+    "div",
+    { class: "card", style: "margin-top: 10px" },
+    ...(l.job || l.error
+      ? llamaCppStatus()
+      : [
+          h(
+            "div",
+            { class: "row" },
+            h("span", { class: "grow" }, lead),
+            !l.tag
+              ? h("button", { class: "go", onclick: () => act(() => post("llamacpp-get")) }, "Get llama.cpp")
+              : newer
+                ? h(
+                    "button",
+                    { class: "go", onclick: () => act(() => post("llamacpp-get")) },
+                    `Update to ${l.latest}`,
+                  )
+                : h(
+                    "button",
+                    { onclick: () => act(() => post("llamacpp-check")) },
+                    icon("refresh"),
+                    "Look for a newer one",
+                  ),
+          ),
+          h(
+            "p",
+            { class: "sub", style: "margin: 6px 0 0" },
+            "From github.com/ggml-org/llama.cpp. A build you added, or one on the PATH, comes first.",
+          ),
+        ]),
   );
 }
 
@@ -1226,10 +1313,10 @@ function settingsView() {
                 h(
                   "div",
                   { class: b.ok ? "sub" : "sub error" },
-                  `${b.version}${b.fromPath ? " · on the PATH" : ""}`,
+                  `${b.version}${b.fromPath ? " · on the PATH" : ""}${b.downloaded ? " · downloaded by llamatop" : ""}`,
                 ),
               ),
-              b.fromPath
+              b.fromPath || b.downloaded
                 ? null
                 : h(
                     "button",
@@ -1242,8 +1329,15 @@ function settingsView() {
                   ),
             ),
           )
-        : [h("div", { class: "line sub" }, "No llama-server on the PATH: add a build.")]),
+        : [
+            h(
+              "div",
+              { class: "line sub" },
+              "No llama-server on the PATH: get llama.cpp below, or add a build.",
+            ),
+          ]),
     ),
+    llamaCppCard(),
     h(
       "p",
       { class: "sub", style: "margin-top: 6px" },
@@ -1407,7 +1501,7 @@ function settingsView() {
     h(
       "p",
       { class: "sub" },
-      `llamatop ${s.version}. Runs llama.cpp's llama-server; never downloads anything.`,
+      `llamatop ${s.version}. Runs llama.cpp's llama-server; downloads nothing but llama.cpp itself, when you have none.`,
     ),
   );
 }

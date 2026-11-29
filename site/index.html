@@ -97,10 +97,11 @@
             </p>
           </div>
           <div>
-            <h3>Your llama.cpp</h3>
+            <h3>llama.cpp included</h3>
             <p>
-              The <code>llama-server</code> on your <code>PATH</code>, any other one, or a llama.cpp checkout.
-              llamatop never downloads anything.
+              No llama.cpp yet? On first start llamatop downloads its newest build for your system, checks it,
+              and keeps it up to date. Have your own? The one on your <code>PATH</code>, or any build you add,
+              comes first.
             </p>
           </div>
         </div>
@@ -179,9 +180,9 @@
         <h3>What you need</h3>
         <ul>
           <li>
-            <b>llama.cpp</b>: a <code>llama-server</code> build for your graphics card (Vulkan, CUDA, ROCm,
-            Metal), from <a href="https://github.com/ggml-org/llama.cpp/releases">its releases</a> or your own
-            build.
+            <b>A graphics card</b> with Vulkan (Linux, Windows) or a Mac with Apple chips, for speed. llamatop
+            downloads <a href="https://github.com/ggml-org/llama.cpp/releases">llama.cpp's</a> Vulkan or Metal
+            build on first start; for CUDA or ROCm, add your own build in Settings.
           </li>
           <li><b>GGUF models</b>: the ones you already have, or any from Hugging Face.</li>
         </ul>

@@ -21,6 +21,8 @@ interface Shot {
   start?: string[];
   /** Scroll the main column to the element matching this selector. */
   scrollTo?: string;
+  /** Where the element goes: the top (default) or the middle. */
+  block?: "start" | "center";
 }
 const SHOTS: Shot[] = [
   { name: "run-dark", view: { kind: "run", run: "qwen3.5-9b" }, theme: "dark", start: ["qwen3.5-9b"] },
@@ -28,6 +30,13 @@ const SHOTS: Shot[] = [
   { name: "fit-dark", view: { kind: "run", run: "qwen3.8-27b" }, theme: "dark" },
   { name: "fit-light", view: { kind: "run", run: "qwen3.8-27b" }, theme: "light" },
   { name: "cards-dark", view: { kind: "settings" }, theme: "dark", scrollTo: '[data-f="keep-awake"]' },
+  {
+    name: "builds-dark",
+    view: { kind: "settings" },
+    theme: "dark",
+    scrollTo: 'input[name="default-binary"]',
+    block: "center",
+  },
 ];
 const WIDTH = 1280,
   HEIGHT = 800,
@@ -102,7 +111,7 @@ async function main() {
       await sleep(2000); // the state read, the fit asked, transitions settled
       if (shot.scrollTo)
         await js(
-          `document.querySelector(${JSON.stringify(shot.scrollTo)})?.scrollIntoView({ block: "start" })`,
+          `document.querySelector(${JSON.stringify(shot.scrollTo)})?.scrollIntoView({ block: ${JSON.stringify(shot.block ?? "start")} })`,
         );
       // the scratch folder's path, as a reader's home folder
       await js(`(() => {
