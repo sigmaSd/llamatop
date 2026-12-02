@@ -53,6 +53,8 @@ export interface Running {
   launched: string;
   /** Tokens per second of the last answers, and requests under way (from /metrics). */
   speed: { prompt: number; predicted: number; busy: number };
+  /** What those speeds are made of since it started: tokens and seconds written, and read (prompts). */
+  totals: Totals;
   /** The last answer, from the server's log: tokens a second writing and reading its prompt, and how many of
    * MTP's guesses were kept (null: it doesn't guess). `now`: writing speed of an answer under way (0: none). */
   last: { writing: number; reading: number; kept: number | null; now: number } | null;
@@ -62,6 +64,17 @@ export interface Running {
    * sequence's own K/V rows off (Vulkan has none yet), so each answer attends to the whole shared cache. */
   warnings: { flashAttnOff: boolean; kvRowsOff: boolean };
 }
+
+/** Tokens and the seconds they took, written (answers) and read (prompts). */
+export interface Totals {
+  written: { tokens: number; seconds: number };
+  read: { tokens: number; seconds: number };
+}
+
+export const noTotals = (): Totals => ({
+  written: { tokens: 0, seconds: 0 },
+  read: { tokens: 0, seconds: 0 },
+});
 
 const LOG_LINES = 3000;
 
@@ -121,6 +134,8 @@ export class Processes {
   #pidFile: string;
   #changed: () => void;
   #metrics: ReturnType<typeof setInterval>;
+  /** Called when a run's totals grow (src/core.ts keeps them, so its speed is known once it stops). */
+  onTotals: (info: Running) => void = () => {};
 
   constructor(pidFile: string, changed: () => void) {
     this.#pidFile = pidFile;
@@ -222,6 +237,7 @@ export class Processes {
       error: "",
       launched: launchKey(binary, runArgs(run, opts.can), run.env),
       speed: { prompt: 0, predicted: 0, busy: 0 },
+      totals: noTotals(),
       last: null,
       warnings: { flashAttnOff: false, kvRowsOff: false },
       placement: emptyPlacement(),
@@ -289,6 +305,8 @@ export class Processes {
   async stop(runId: string) {
     const p = this.#procs.get(runId);
     if (!p || p.info.phase === "stopped" || p.info.phase === "failed") return;
+    // the answers since the last read (every 3 s) count too
+    if (p.info.phase === "ready" && (await this.#readOne(p.info))) this.#changed();
     p.info.phase = "stopping";
     this.#changed();
     p.child.kill("SIGTERM");
@@ -311,23 +329,32 @@ export class Processes {
   async #readMetrics() {
     let any = false;
     for (const { info } of this.#procs.values()) {
-      if (info.phase !== "ready") continue;
-      try {
-        const r = await fetch(`http://127.0.0.1:${info.port}/metrics`, {
-          headers: { authorization: `Bearer ${info.key}` },
-          signal: AbortSignal.timeout(1500),
-        });
-        if (!r.ok) continue;
-        const speed = parseMetrics(await r.text());
-        if (JSON.stringify(speed) !== JSON.stringify(info.speed)) {
-          info.speed = speed;
-          any = true;
-        }
-      } catch {
-        /* busy loading a prompt, or just stopped */
-      }
+      if (info.phase === "ready" && (await this.#readOne(info))) any = true;
     }
     if (any) this.#changed();
+  }
+
+  /** Read a ready run's /metrics into it; true when its speed changed. */
+  async #readOne(info: Running): Promise<boolean> {
+    try {
+      const r = await fetch(`http://127.0.0.1:${info.port}/metrics`, {
+        headers: { authorization: `Bearer ${info.key}` },
+        signal: AbortSignal.timeout(1500),
+      });
+      if (!r.ok) return false;
+      const text = await r.text();
+      const totals = parseTotals(text);
+      if (JSON.stringify(totals) !== JSON.stringify(info.totals)) {
+        info.totals = totals;
+        this.onTotals(info);
+      }
+      const speed = parseMetrics(text);
+      if (JSON.stringify(speed) === JSON.stringify(info.speed)) return false;
+      info.speed = speed;
+      return true;
+    } catch {
+      return false; // busy loading a prompt, or just stopped
+    }
   }
 }
 
@@ -337,17 +364,32 @@ export class Processes {
  * and the requests under way.
  */
 export function parseMetrics(text: string) {
-  const get = (name: string) => {
-    const m = text.match(new RegExp(`^llamacpp:${name}(?:\\{[^}]*\\})?\\s+([\\d.eE+-]+)`, "m"));
-    return m ? Number(m[1]) : 0;
-  };
-  const rate = (tokens: number, seconds: number) =>
-    seconds > 0 ? Math.round((tokens / seconds) * 10) / 10 : 0;
+  const { written, read } = parseTotals(text);
   return {
-    prompt: rate(get("prompt_tokens_total"), get("prompt_seconds_total")),
-    predicted: rate(get("tokens_predicted_total"), get("tokens_predicted_seconds_total")),
-    busy: get("requests_processing"),
+    prompt: rate(read),
+    predicted: rate(written),
+    busy: metric(text, "requests_processing"),
   };
+}
+
+/** Tokens a second, to a tenth (0 for none). */
+export const rate = ({ tokens, seconds }: { tokens: number; seconds: number }) =>
+  seconds > 0 ? Math.round((tokens / seconds) * 10) / 10 : 0;
+
+/** The tokens written and read since the server started, and the seconds they took (from /metrics). */
+export function parseTotals(text: string): Totals {
+  return {
+    written: {
+      tokens: metric(text, "tokens_predicted_total"),
+      seconds: metric(text, "tokens_predicted_seconds_total"),
+    },
+    read: { tokens: metric(text, "prompt_tokens_total"), seconds: metric(text, "prompt_seconds_total") },
+  };
+}
+
+function metric(text: string, name: string) {
+  const m = text.match(new RegExp(`^llamacpp:${name}(?:\\{[^}]*\\})?\\s+([\\d.eE+-]+)`, "m"));
+  return m ? Number(m[1]) : 0;
 }
 
 /** The line that most likely says why a server stopped. */

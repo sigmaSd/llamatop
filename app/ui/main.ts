@@ -269,11 +269,13 @@ function renderSide() {
           run.missing
             ? "model missing"
             : `${model?.quant ?? ""} · ${run.context ? `${tokens(run.context)} ctx` : ""}`,
-          // the answer under way, else the last one (what's felt), else the average since it started
-          run.status?.phase === "ready" &&
-            (run.status.last?.now || run.status.last?.writing || run.status.speed.predicted)
-            ? ` · ${run.status.last?.now || run.status.last?.writing || run.status.speed.predicted} tok/s`
-            : "",
+          // the answer under way, else the last one (what's felt), else the average since it started, else its
+          // average over the earlier starts (kept while it's stopped, to remember how fast it is)
+          ((tps) => (tps ? ` · ${tps} tok/s` : ""))(
+            (run.status?.phase === "ready" &&
+              (run.status.last?.now || run.status.last?.writing || run.status.speed.predicted)) ||
+              run.speed?.writing,
+          ),
         ),
       ),
     );
@@ -612,6 +614,9 @@ function liveView(run: RunView) {
     "span",
     { class: "sub" },
     run.onDemand ? "Starts when pi or opencode asks for it." : "Not started.",
+    run.speed
+      ? ` Writes ${run.speed.writing} tok/s and reads ${run.speed.reading} tok/s on average${run.speed.changed ? ", with its settings before they changed" : ""}.`
+      : "",
   );
   if (st && phase === "ready") {
     line = h(

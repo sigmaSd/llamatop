@@ -91,6 +91,41 @@ spawns(
   },
 );
 
+spawns("a run's speed is kept once it stops, over its starts with the same settings", async () => {
+  const { core, alpha, dir } = await setup("gw-speed");
+  const state = join(dir, "state");
+  try {
+    expect(core.state().runs[0].speed).toBeNull();
+    // stopped before /metrics was read (every 3 s): the stop reads it
+    await core.startRun(alpha.id);
+    await core.processes.stop(alpha.id);
+  } finally {
+    await core.stop();
+  }
+  const again = new Core(state);
+  const speed = () => again.state().runs.find((r) => r.id === alpha.id)!.speed;
+  expect(speed()).toMatchObject({ writing: 29.6, reading: 1383.8, changed: false });
+  expect(JSON.parse(readFileSync(join(state, "speeds.json"), "utf8"))[alpha.id].totals.written).toEqual({
+    tokens: 573,
+    seconds: 19.384,
+  });
+  // other settings: the figure says so, and a start with them begins afresh
+  again.updateRun(alpha.id, { options: { ctx: 4096 } });
+  expect(speed()?.changed).toBe(true);
+  try {
+    await again.startRun(alpha.id);
+    await again.processes.stop(alpha.id);
+  } finally {
+    await again.stop();
+  }
+  expect(JSON.parse(readFileSync(join(state, "speeds.json"), "utf8"))[alpha.id].totals.written.tokens).toBe(
+    573,
+  );
+  expect(speed()?.changed).toBe(false);
+  await again.deleteRun(alpha.id);
+  expect(JSON.parse(readFileSync(join(state, "speeds.json"), "utf8"))[alpha.id]).toBeUndefined();
+});
+
 test("gateway: unknown runs and runs not started on request say so", async () => {
   const { core, beta, ask } = await setup("gw-errors");
   try {

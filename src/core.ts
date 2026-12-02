@@ -6,6 +6,7 @@
 //   settings.json   folders, builds, the gateway's port and key, where pi's and opencode's configs are
 //   runs.json       the runs
 //   models.json     the model files' headers read so far (so a launch doesn't read them again)
+//   speeds.json     each run's speed over its starts with the same settings (so it's known while stopped)
 //   pids.json       the llama-servers running, to stop them after a crash (src/processes.ts)
 //   awake.json      the graphics cards kept awake, to put them back after a crash (src/awake.ts)
 //   llama.cpp/      the llama.cpp build llamatop downloaded, if it did (src/llamacpp.ts)
@@ -30,7 +31,7 @@ import {
 import { type Fit, Fitter, withBlocks } from "./fit.ts";
 import { type Gateway, GatewayError, startGateway } from "./gateway.ts";
 import { commonFolders, memoryEstimate, type ModelFile, ModelFinder } from "./models.ts";
-import { launchKey, Processes, type Running } from "./processes.ts";
+import { launchKey, noTotals, Processes, rate, type Running, type Totals } from "./processes.ts";
 import {
   type Can,
   cleanEnv,
@@ -105,6 +106,18 @@ function writeJson(path: string, value: unknown) {
   renameSync(tmp, path);
 }
 
+/** A run's tokens and seconds over every start with the settings it was `launched` with (speeds.json). */
+interface Speed {
+  launched: string;
+  totals: Totals;
+  at: number;
+}
+
+const add = (a: Totals, b: Totals): Totals => ({
+  written: { tokens: a.written.tokens + b.written.tokens, seconds: a.written.seconds + b.written.seconds },
+  read: { tokens: a.read.tokens + b.read.tokens, seconds: a.read.seconds + b.read.seconds },
+});
+
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const expand = (p: string) => (p.startsWith("~/") || p === "~" ? join(homedir(), p.slice(1)) : p);
 
@@ -127,6 +140,10 @@ export class Core {
   readonly #listeners = new Set<() => void>();
   readonly #lastUsed = new Map<string, number>();
   #changeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** By run id (speeds.json). */
+  #speeds: Record<string, Speed>;
+  /** What each running server's totals add to: the saved ones when it started with the same settings. */
+  readonly #speedBase = new Map<string, { startedAt: number; totals: Totals }>();
 
   constructor(dir: string) {
     this.dir = dir;
@@ -137,12 +154,33 @@ export class Core {
     this.settings.configPaths = { pi: paths.pi ?? "", opencode: paths.opencode ?? "" };
     this.runs = readJson<Run[]>(join(dir, "runs.json"), []);
     this.#finder.load(readJson(join(dir, "models.json"), []));
+    this.#speeds = readJson(join(dir, "speeds.json"), {});
     this.#llamaDir = join(dir, "llama.cpp");
     this.awake = new Awake(join(dir, "awake.json"));
     this.processes = new Processes(join(dir, "pids.json"), () => {
       this.#holdCards();
       this.changed();
     });
+    this.processes.onTotals = (p) => this.#keepSpeed(p);
+  }
+
+  /** A server's totals grew: its run's speed, over this start and the earlier ones with the same settings, kept. */
+  #keepSpeed(p: Running) {
+    let base = this.#speedBase.get(p.runId);
+    if (base?.startedAt !== p.startedAt) {
+      const saved = this.#speeds[p.runId];
+      base = { startedAt: p.startedAt, totals: saved?.launched === p.launched ? saved.totals : noTotals() };
+      this.#speedBase.set(p.runId, base);
+    }
+    this.#speeds[p.runId] = { launched: p.launched, totals: add(base.totals, p.totals), at: Date.now() };
+    this.#saveSpeeds();
+  }
+  #saveSpeeds() {
+    try {
+      writeJson(join(this.dir, "speeds.json"), this.#speeds);
+    } catch {
+      /* only a figure to show: not worth failing for */
+    }
   }
 
   /** Cards awake while a run is loading or ready (and the setting is on), back to their own way otherwise. */
@@ -492,6 +530,10 @@ export class Core {
     this.processes.forget(id);
     this.runs = this.runs.filter((r) => r !== run);
     this.#saveRuns();
+    if (this.#speeds[id]) {
+      delete this.#speeds[id];
+      this.#saveSpeeds();
+    }
   }
 
   /** Start a run; an exclusive run stops the others first, and any start stops a running exclusive one. */
@@ -767,6 +809,7 @@ export class Core {
         const p = this.processes.get(run.id);
         const m = this.model(run.model);
         const mmproj = run.mmproj ? (this.model(run.mmproj)?.size ?? 0) : 0;
+        const known = this.#speeds[run.id];
         return {
           ...run,
           missing: !m,
@@ -785,6 +828,18 @@ export class Core {
             : null,
           context: Number(run.options.ctx) || m?.contextLength || 0,
           lastUsed: used(run.name),
+          // its speed on average, kept from its earlier starts: what it's like when it's not running
+          speed:
+            known && known.totals.written.seconds > 0
+              ? {
+                  writing: rate(known.totals.written),
+                  reading: rate(known.totals.read),
+                  at: known.at,
+                  // measured with other settings than it has now (a start with these begins afresh)
+                  changed:
+                    known.launched !== launchKey(this.binaryFor(run), runArgs(run, this.can(run)), run.env),
+                }
+              : null,
           status: p
             ? {
                 phase: p.phase,
