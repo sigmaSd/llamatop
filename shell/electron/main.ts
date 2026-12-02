@@ -117,6 +117,13 @@ async function main() {
     return win;
   };
   app.on("second-instance", () => {
+    // opened again while quitting (the servers take a few seconds to stop): open again once this one is gone,
+    // from the AppImage itself when it is one (the running files are inside it, unmounted on exit)
+    if (quitting) {
+      const image = process.env.APPIMAGE;
+      app.relaunch(image ? { execPath: image, args: process.argv.slice(1) } : undefined);
+      return;
+    }
     if (!mainWindow) mainWindow = createWindow();
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
