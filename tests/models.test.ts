@@ -171,3 +171,26 @@ test("models: guessing ahead (MTP) adds a layer's weights and its own KV cache t
   expect(withMtp.mtp).toBeCloseTo(2 ** 28 + cache, -3);
   expect(withMtp.total - without.total).toBeCloseTo(withMtp.mtp, -3);
 });
+
+test("models: a small Gemma's per-layer token table counts with the token table, kept in the computer's memory", async () => {
+  const { describe: describeModel, memoryEstimate } = await import("../src/models.ts");
+  // MedGemma 2 E4B's header: 262144 tokens, 2560 wide, and 256 more values for each of its 42 layers
+  const m = describeModel(
+    "/m/e4b.gguf",
+    {
+      meta: {
+        "general.architecture": "gemma4",
+        "gemma4.block_count": 42,
+        "gemma4.embedding_length": 2560,
+        "gemma4.embedding_length_per_layer_input": 256,
+        "tokenizer.ggml.tokens": { arrayLength: 262144 },
+      },
+      tensorCount: 1,
+    } as unknown as Parameters<typeof describeModel>[1],
+    5.3e9,
+  )!;
+  expect(m.tokenTable).toBe(262144 * 2560);
+  expect(m.layerTable).toBe(262144 * 256 * 42);
+  // llama.cpp keeps 2730 MiB of it there in Q6_K (525 + 2205): the estimate, at 8 bits, is at least that
+  expect(memoryEstimate(m, 32768).tokenTable / 2 ** 20).toBeGreaterThan(2730);
+});

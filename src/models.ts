@@ -46,6 +46,10 @@ export interface ModelFile {
   /** The token table's size in values (vocabulary × embedding width): llama.cpp keeps it in the computer's memory
    * however many layers are on the card, so that much there is normal (0: the header doesn't say). */
   tokenTable: number;
+  /** The small Gemmas' (3n, 4 E2B/E4B) second one, in values (vocabulary × a few values for each layer,
+   * per_layer_token_embd): kept there too, and as cheap, a row of it read per token. 2.2 GB of MedGemma 2 E4B's
+   * 5.3, so without it its layers on the card looked half in the computer's memory (0: other models). */
+  layerTable: number;
 }
 
 /** Where models usually are; the user's own folders are added to these. */
@@ -187,6 +191,7 @@ export function describe(path: string, header: Awaited<ReturnType<typeof readGgu
     mtp: arch === "granite-switch" ? 0 : num(a("nextn_predict_layers")),
     mtpKv,
     tokenTable: vocabSize(m["tokenizer.ggml.tokens"]) * embedding,
+    layerTable: vocabSize(m["tokenizer.ggml.tokens"]) * num(a("embedding_length_per_layer_input")) * layers,
     tools: /\btools?\b/.test(template),
     reasoning: /<think>|reasoning|enable_thinking|thinking/i.test(template),
     mmproj: [],
@@ -252,12 +257,13 @@ export class ModelFinder {
       }
       keep.add(path);
       let seen = this.#seen.get(path);
-      // (read again when the file changed, or was read by a llamatop that didn't know MTP yet)
+      // (read again when the file changed, or was read by a llamatop that didn't know MTP or Gemma's per-layer
+      // token table yet)
       if (
         !seen ||
         seen.size !== info.size ||
         seen.mtime !== info.mtimeMs ||
-        (seen.model && (seen.model.mtpKv === undefined || seen.model.tokenTable === undefined))
+        (seen.model && (seen.model.mtpKv === undefined || seen.model.layerTable === undefined))
       ) {
         let model: ModelFile | null = null;
         try {
@@ -306,7 +312,7 @@ export interface Estimate {
   kv: number;
   /** Guessing ahead (MTP): its layer's weights and its own KV cache; 0 when the run doesn't. */
   mtp: number;
-  /** The token table, at most (8-bit values): the part llama.cpp always keeps in the computer's memory. */
+  /** The token tables, at most (8-bit values): the part llama.cpp always keeps in the computer's memory. */
   tokenTable: number;
   total: number;
   /** The tokens the KV cache is for (the model's own context when the run sets none). */
@@ -336,6 +342,6 @@ export function memoryEstimate(
     mtp && m.mtp > 0 && m.layers > 0
       ? (m.size / m.layers) * m.mtp + m.mtp * tokens * ((m.mtpKv?.k ?? 0) * bk + (m.mtpKv?.v ?? 0) * bv)
       : 0;
-  const tokenTable = (m.tokenTable ?? 0) * KV_BYTES.q8_0;
+  const tokenTable = ((m.tokenTable ?? 0) + (m.layerTable ?? 0)) * KV_BYTES.q8_0;
   return { weights: m.size, mmproj, kv, mtp: guess, tokenTable, total: m.size + mmproj + kv + guess, tokens };
 }
