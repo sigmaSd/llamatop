@@ -45,7 +45,8 @@ export interface Option {
 
 const CACHE = ["f16", "bf16", "f32", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0", "iq4_nl", "f8_e4m3"];
 
-/** The flags worth a field (from llama-server --help, build 12823, November 2026); the rest go in extra args. */
+/** The flags worth a field (from llama-server --help, build 12823, November 2026, and a few of master's, December
+ * 2026); the rest go in extra args. */
 export const OPTIONS: Option[] = [
   {
     key: "ctx",
@@ -113,6 +114,33 @@ export const OPTIONS: Option[] = [
     group: "Memory",
   },
   {
+    key: "lazy",
+    flag: "--lazy-mode",
+    label: "Read big tables from disk",
+    help: "A table read a row per word (Qwen4's 11.5 GB n-gram table) stays on the disk, read as needed, instead of in memory. Auto: tables over 4 GiB",
+    kind: "choice",
+    choices: ["auto", "on", "off"],
+    placeholder: "auto",
+    group: "Memory",
+  },
+  {
+    key: "ple",
+    flag: "--ple",
+    label: "Table file",
+    help: "Another precision of the model's table (Qwen4's engram/ files): replaces the one in the model",
+    kind: "text",
+    group: "Memory",
+  },
+  {
+    key: "moeCache",
+    flag: "--moe-cache-mib",
+    label: "Expert cache on the card (MiB)",
+    help: "Card memory for the experts most used of those kept in RAM: an MoE model too big for the card writes faster",
+    kind: "number",
+    placeholder: "0",
+    group: "Memory",
+  },
+  {
     key: "swaFull",
     flag: "--swa-full",
     label: "Full SWA cache",
@@ -142,10 +170,19 @@ export const OPTIONS: Option[] = [
     key: "mtp",
     flag: "--spec-type",
     label: "Guess ahead (MTP)",
-    help: "A model with the layer for it guesses a few words and checks them at once: about twice as fast, a little more card memory. Auto: when the model and the build can",
+    help: "A model with the layer for it guesses a few words and checks them at once: faster (Qwen 3.8 27B twice, Qwen4 1.3×), a little more card memory. Auto: when the model and the build can",
     kind: "choice",
     choices: ["auto", "on", "off"],
     placeholder: "auto",
+    group: "Speed",
+  },
+  {
+    key: "draftMax",
+    flag: "--spec-draft-n-max",
+    label: "Words guessed ahead",
+    help: "At most, each time (MTP); more is not always faster: Qwen4 is fastest with 2",
+    kind: "number",
+    placeholder: "3",
     group: "Speed",
   },
   {
@@ -392,6 +429,15 @@ export function runArgs(run: Run, can: Can = {}): string[] {
   }
   args.push(...extra);
   return args;
+}
+
+/** The run's --lazy-mode (the form's, or typed in extra args, the last one said): auto when none. */
+export function lazyMode(run: Run): string {
+  const args = runArgs(run);
+  let mode = "auto";
+  for (let i = 0; i < args.length - 1; i++)
+    if (args[i] === "--lazy-mode" || args[i] === "-lzm") mode = args[i + 1];
+  return mode;
 }
 
 /** Where the server listens and how it's reached: added by the process manager, never typed by the user. */

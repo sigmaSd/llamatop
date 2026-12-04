@@ -533,6 +533,15 @@ async function newRun(model: string) {
   }
 }
 
+/** The sampling options by the names their fields have. */
+const SAMPLING_NAMES: Record<string, string> = {
+  temp: "temperature",
+  topP: "top-p",
+  topK: "top-k",
+  minP: "min-p",
+  repeatPenalty: "repeat penalty",
+};
+
 function modelView(m: ModelView) {
   const runs = state!.runs.filter((r) => r.model === m.path);
   const fact = (k: string, v: Kid) => [h("dt", null, k), h("dd", null, v)];
@@ -563,6 +572,14 @@ function modelView(m: ModelView) {
         "Vision",
         m.mmproj.length ? m.mmproj.map((p) => p.split("/").at(-1)).join(", ") : "no mmproj next to it",
       ),
+      ...(Object.keys(m.sampling ?? {}).length
+        ? fact(
+            "Sampling",
+            `${Object.entries(m.sampling)
+              .map(([k, v]) => `${SAMPLING_NAMES[k] ?? k} ${v}`)
+              .join(", ")} (its maker's: a run uses them unless it sets its own)`,
+          )
+        : []),
       ...fact("File", h("span", { class: "mono" }, m.path)),
     ),
     h("h2", null, `Runs of it (${runs.length})`),
@@ -653,7 +670,7 @@ function liveView(run: RunView) {
             {
               class: "pill mtp",
               title:
-                "Guesses a few words ahead with the model's own layer for it, and checks them at once: about twice as fast (Speed → Guess ahead)",
+                "Guesses a few words ahead with the model's own layer for it, and checks them at once: faster, up to twice (Speed → Guess ahead)",
             },
             "MTP",
           )
@@ -710,6 +727,9 @@ function liveView(run: RunView) {
 
 function optionField(run: RunView, o: Option) {
   const v = run.options[o.key];
+  // the model's own value, which llama.cpp uses when the field is empty (Qwen4: temperature 1.0, top-k 20)
+  const own = run.defaults?.[o.key];
+  const placeholder = own !== undefined ? String(own) : o.placeholder;
   const save = (value: unknown) => {
     const options: Record<string, unknown> = { ...run.options, [o.key]: value };
     void update(run, { options });
@@ -732,7 +752,7 @@ function optionField(run: RunView, o: Option) {
     input = h(
       "select",
       { "data-f": `o-${o.key}`, onchange: (e: Event) => save((e.target as HTMLSelectElement).value) },
-      h("option", { value: "" }, `default (${o.placeholder ?? "llama.cpp's"})`),
+      h("option", { value: "" }, `default (${placeholder ?? "llama.cpp's"})`),
       ...o.choices!.map((c) => h("option", { value: c, selected: v === c }, c)),
     );
   } else {
@@ -742,16 +762,17 @@ function optionField(run: RunView, o: Option) {
       "data-f": `o-${o.key}`,
       class: o.kind === "text" ? "mono" : undefined,
       value: v ?? "",
-      placeholder: o.placeholder ?? "",
+      placeholder: placeholder ?? "",
       onchange: (e: Event) => save((e.target as HTMLInputElement).value.trim()),
     });
   }
+  const help = [o.help, own !== undefined ? "Empty: the model's own, from its file" : ""].filter(Boolean);
   return h(
     "label",
     { class: "field", title: o.flag },
     h("span", null, o.label),
     input,
-    o.help ? h("small", null, o.help) : null,
+    help.length ? h("small", null, help.join(". ")) : null,
   );
 }
 
@@ -1160,7 +1181,7 @@ function hostView(f: Fit, tokenTable: number): Kid[] {
         "p",
         { class: "sub", style: "margin-top: 6px" },
         off > 0
-          ? `All of the model's layers on the card.${layers} Computer's memory: the token table (${mib(off)}, always kept there), ${rest}.`
+          ? `All of the model's layers on the card.${layers} Computer's side: the token tables (${mib(off)}, always there, a row read per word), ${rest}.`
           : `All of the model on the card.${layers} Computer's memory: ${rest}.`,
       ),
     ];
@@ -1169,7 +1190,9 @@ function hostView(f: Fit, tokenTable: number): Kid[] {
   const pct = (real / whole) * 100;
   const share = pct < 1 ? "under 1%" : `${Math.round(pct)}%`;
   const beside =
-    tokenTable > 0 && off > real ? `, besides the token table (${mib(off - real)}, always there)` : "";
+    tokenTable > 0 && off > real
+      ? `, besides the token tables (${mib(off - real)}, always there, a row read per word)`
+      : "";
   return [
     h(
       "p",
@@ -1400,6 +1423,13 @@ function memoryView(run: RunView) {
             ` from the model's header, for ${tokens(est.tokens)} tokens${run.options.ctx ? "" : " (its full context: none set)"}`,
           ),
         ),
+        est.disk
+          ? h(
+              "p",
+              { class: "sub" },
+              `Besides ${GB(est.disk)} of the model's table read from the disk as needed (Memory → Read big tables from disk), not counted.`,
+            )
+          : null,
         ...bar(
           [
             ["model", "model", est.weights / MiB],

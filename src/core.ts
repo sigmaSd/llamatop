@@ -38,6 +38,7 @@ import {
   cleanName,
   cleanOptions,
   commandLine,
+  lazyMode,
   nameFor,
   type Run,
   splitArgs,
@@ -816,6 +817,8 @@ export class Core {
           command: commandLine(run, this.binaryFor(run), this.can(run)),
           mtp: this.can(run).mtp === true,
           guesses: this.guesses(run),
+          // what llama.cpp uses for an option the run leaves empty, when the model's file says (else its own)
+          defaults: m?.sampling ?? {},
           memory: m
             ? memoryEstimate(
                 m,
@@ -824,6 +827,7 @@ export class Core {
                 String(run.options.cacheV ?? "f16"),
                 mmproj,
                 this.guesses(run),
+                lazyMode(run),
               )
             : null,
           context: Number(run.options.ctx) || m?.contextLength || 0,

@@ -12,6 +12,60 @@ export interface GgufHeader {
   version: number;
   tensorCount: number;
   meta: Record<string, GgufValue>;
+  /** The tensors the header lists after the metadata (names, ggml types, dimensions); null when it couldn't
+   * be read to the end (a header-only test file, or a file still downloading). */
+  tensors: GgufTensor[] | null;
+}
+
+export interface GgufTensor {
+  name: string;
+  /** ggml_type: 0 F32, 1 F16, 8 Q8_0, 20 IQ4_NL… */
+  type: number;
+  dims: number[];
+}
+
+/** Bytes and values of a block of each ggml type (ggml.c's type_traits); quantized types come in blocks. */
+const BLOCKS: Record<number, [bytes: number, values: number]> = {
+  0: [4, 1], // F32
+  1: [2, 1], // F16
+  2: [18, 32], // Q4_0
+  3: [20, 32], // Q4_1
+  6: [22, 32], // Q5_0
+  7: [24, 32], // Q5_1
+  8: [34, 32], // Q8_0
+  9: [36, 32], // Q8_1
+  10: [84, 256], // Q2_K
+  11: [110, 256], // Q3_K
+  12: [144, 256], // Q4_K
+  13: [176, 256], // Q5_K
+  14: [210, 256], // Q6_K
+  15: [292, 256], // Q8_K
+  16: [66, 256], // IQ2_XXS
+  17: [74, 256], // IQ2_XS
+  18: [98, 256], // IQ3_XXS
+  19: [50, 256], // IQ1_S
+  20: [18, 32], // IQ4_NL
+  21: [110, 256], // IQ3_S
+  22: [82, 256], // IQ2_S
+  23: [136, 256], // IQ4_XS
+  24: [1, 1], // I8
+  25: [2, 1], // I16
+  26: [4, 1], // I32
+  27: [8, 1], // I64
+  28: [8, 1], // F64
+  29: [56, 256], // IQ1_M
+  30: [2, 1], // BF16
+  34: [54, 256], // TQ1_0
+  35: [66, 256], // TQ2_0
+  39: [17, 32], // MXFP4
+};
+
+/** A tensor's size in bytes, from its type and dimensions; null for a type not known here. */
+export function tensorBytes(t: GgufTensor): number | null {
+  const block = BLOCKS[t.type];
+  if (!block) return null;
+  const values = t.dims.reduce((n, d) => n * d, 1);
+  return Math.ceil(values / block[1]) * block[0];
 }
 
 /** Arrays longer than this are only counted (tokens, merges, scores). */
@@ -151,17 +205,34 @@ export async function readGguf(path: string): Promise<GgufHeader> {
       const key = await r.string();
       meta[key] = await value(r, await r.u32());
     }
-    return { version, tensorCount, meta };
+    // the tensors' names, types and shapes follow (their data starts after them, aligned)
+    let tensors: GgufTensor[] | null = [];
+    try {
+      for (let i = 0; i < tensorCount; i++) {
+        const name = await r.string();
+        const n = await r.u32();
+        const dims: number[] = [];
+        for (let d = 0; d < n; d++) dims.push(await r.len());
+        const type = await r.u32();
+        await r.u64(); // where its data is
+        tensors.push({ name, type, dims });
+      }
+    } catch {
+      tensors = null;
+    }
+    return { version, tensorCount, meta, tensors };
   } finally {
     await fh.close();
   }
 }
 
-/** Write a small .gguf (header only, no tensors): for the tests, which need models without gigabytes. */
+/** Write a small .gguf (header only, no tensor data): for the tests, which need models without gigabytes.
+ * `tensors`: listed after the metadata (a number: only counted, the list left out). */
 export function writeGguf(
   meta: Record<string, string | number | boolean | string[] | number[] | boolean[]>,
-  tensorCount = 1,
+  tensors: number | GgufTensor[] = 1,
 ): Buffer {
+  const tensorCount = typeof tensors === "number" ? tensors : tensors.length;
   const parts: Buffer[] = [];
   const u32 = (n: number) => {
     const b = Buffer.alloc(4);
@@ -205,10 +276,23 @@ export function writeGguf(
     } else if (typeof v === "boolean") {
       u32(7);
       parts.push(Buffer.from([v ? 1 : 0]));
+    } else if (!Number.isInteger(v)) {
+      u32(6); // a 32-bit float
+      const b = Buffer.alloc(4);
+      b.writeFloatLE(v);
+      parts.push(b);
     } else {
       u32(4);
       u32(v);
     }
   }
+  if (typeof tensors !== "number")
+    for (const t of tensors) {
+      str(t.name);
+      u32(t.dims.length);
+      for (const d of t.dims) u64(d);
+      u32(t.type);
+      u64(0);
+    }
   return Buffer.concat(parts);
 }

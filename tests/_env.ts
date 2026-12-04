@@ -4,7 +4,7 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeGguf } from "../src/gguf.ts";
+import { type GgufTensor, writeGguf } from "../src/gguf.ts";
 
 // fileURLToPath, not .pathname: on Windows that gives "/D:/…"
 const base = fileURLToPath(new URL("../node_modules/.cache/llamatop-tests/", import.meta.url));
@@ -33,7 +33,7 @@ export function scratch(name: string) {
 export function fakeModel(
   path: string,
   meta: Record<string, string | number | boolean | string[] | number[] | boolean[]> = {},
-  tensors = 1,
+  tensors: number | GgufTensor[] = 1,
 ) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(

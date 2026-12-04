@@ -8,7 +8,7 @@
 import { readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { type GgufValue, readGguf } from "./gguf.ts";
+import { type GgufHeader, type GgufValue, readGguf, tensorBytes } from "./gguf.ts";
 
 export type FileKind = "model" | "mmproj" | "adapter";
 
@@ -43,13 +43,51 @@ export interface ModelFile {
   mtp: number;
   /** KV cache per token of one such layer, in elements (its own context, besides the model's). */
   mtpKv: { k: number; v: number };
-  /** The token table's size in values (vocabulary × embedding width): llama.cpp keeps it in the computer's memory
-   * however many layers are on the card, so that much there is normal (0: the header doesn't say). */
+  /** The token table's size in bytes (token_embd: vocabulary × embedding width): llama.cpp keeps it in the
+   * computer's memory however many layers are on the card, so that much there is normal (0: the header doesn't
+   * say). Measured from the file's tensor list, else guessed at 8 bits a value. */
   tokenTable: number;
-  /** The small Gemmas' (3n, 4 E2B/E4B) second one, in values (vocabulary × a few values for each layer,
-   * per_layer_token_embd): kept there too, and as cheap, a row of it read per token. 2.2 GB of MedGemma 2 E4B's
-   * 5.3, so without it its layers on the card looked half in the computer's memory (0: other models). */
+  /** A second table read a row per token (per_layer_token_embd), in bytes, measured or guessed the same way: kept
+   * there too, and as cheap. The small Gemmas' (3n, 4 E2B/E4B) is vocabulary × a few values for each layer: 2.2 GB
+   * of MedGemma 2 E4B's 5.3, so without it its layers on the card looked half in the computer's memory. Qwen4's
+   * is its n-gram table (the "engram"), rows for 160 million pairs and triples of tokens: 11.5 GB of its 36,
+   * alone in the last part of a split download, and read from the disk a row at a time (lazyTable).
+   * 0: other models. */
   layerTable: number;
+  /** The sampling settings its maker put in the file (general.sampling.*), by the run option they match (temp,
+   * topP…): llama.cpp uses them for a run that sets none of its own, in place of its general defaults. */
+  sampling: Record<string, number>;
+}
+
+/** The sampling keys a file may carry, and the run options (src/runs.ts) they stand for. */
+const SAMPLING: Record<string, string> = {
+  temp: "temp",
+  top_p: "topP",
+  top_k: "topK",
+  min_p: "minP",
+  penalty_repeat: "repeatPenalty",
+};
+
+/** Tables bigger than this are read from the disk as needed, not loaded (llama.cpp's --lazy-mode auto). */
+export const LAZY_AUTO = 4 * 2 ** 30;
+
+/** Is a model's layer table read from the disk a row at a time with this --lazy-mode, instead of loaded? (It
+ * needs mmap, which llama.cpp has on every system llamatop runs on.) */
+export function lazyTable(m: Pick<ModelFile, "layerTable">, mode = "auto"): boolean {
+  if (!m.layerTable || mode === "off") return false;
+  return mode === "on" || m.layerTable > LAZY_AUTO;
+}
+
+/** Bytes a value, for a table whose size is guessed from the header: 8 bits (Q8_0). */
+const GUESS_BYTES = 34 / 32;
+
+/** The token tables' sizes in bytes, from a header's tensor list (0: not in this file, or not listed). */
+function tablesIn(header: GgufHeader): { token: number; layer: number } {
+  const size = (name: string) => {
+    const t = header.tensors?.find((x) => x.name === name);
+    return t ? (tensorBytes(t) ?? 0) : 0;
+  };
+  return { token: size("token_embd.weight"), layer: size("per_layer_token_embd.weight") };
 }
 
 /** Where models usually are; the user's own folders are added to these. */
@@ -127,7 +165,7 @@ function vocabSize(tokens: GgufValue | undefined): number {
   return 0;
 }
 
-export function describe(path: string, header: Awaited<ReturnType<typeof readGguf>>, size: number) {
+export function describe(path: string, header: GgufHeader, size: number) {
   const m = header.meta;
   const arch = text(m["general.architecture"]);
   const type = text(m["general.type"]);
@@ -149,10 +187,23 @@ export function describe(path: string, header: Awaited<ReturnType<typeof readGgu
   // KV cache of its own: Inkling 2 Mini's 24 layers make 48 passes (llama.cpp: 49 layers, the output one included)
   const loop = { start: num(a("loop.start")), end: num(a("loop.end")), count: num(a("loop.count")) };
   const passes = (i: number) => (loop.count > 1 && i >= loop.start && i < loop.end ? loop.count : 1);
+  // Granite Switch puts a router there, not a layer that guesses: llama.cpp refuses it MTP (as in Inktyset)
+  const mtp = arch === "granite-switch" ? 0 : num(a("nextn_predict_layers"));
+  // which layers are recurrent, when the header lists them (Qwen4); the layers that guess ahead follow the
+  // model's own and are counted apart (mtpKv), so the list is read for the model's own only
+  const recurrent = a("attention.recurrent_layers");
+  const own = Array.isArray(recurrent) ? layers - mtp : layers;
+  const isRecurrent = (i: number) =>
+    Array.isArray(recurrent) ? recurrent[i] === true : interval > 1 && (i + 1) % interval !== 0;
+  // Qwen4's sparse attention keeps an indexer cache beside the KV one: a key per token on each attention layer,
+  // raw and pooled side by side (llama.cpp's llama-memory-hybrid-idx), counted with K
+  const ratios = a("attention.compress_ratios");
+  const indexer =
+    Array.isArray(ratios) && ratios.some((r) => num(r) > 1) ? 2 * num(a("attention.indexer.key_length")) : 0;
   const kvFull = { k: 0, v: 0 },
     kvSwa = { k: 0, v: 0 };
-  for (let i = 0; i < layers; i++) {
-    if (interval > 1 && (i + 1) % interval !== 0) continue; // a recurrent layer: no KV cache
+  for (let i = 0; i < own; i++) {
+    if (isRecurrent(i)) continue; // a recurrent layer: no KV cache
     const heads = perLayer(a("attention.head_count"), i);
     const kvHeads = perLayer(a("attention.head_count_kv"), i) || heads;
     const swa = Array.isArray(pattern) && pattern[i] === true;
@@ -160,7 +211,7 @@ export function describe(path: string, header: Awaited<ReturnType<typeof readGgu
       num(a(swa ? "attention.key_length_swa" : "attention.key_length")) || (heads ? embedding / heads : 0);
     const v = num(a(swa ? "attention.value_length_swa" : "attention.value_length")) || k;
     const into = swa ? kvSwa : kvFull;
-    into.k += kvHeads * k * passes(i);
+    into.k += (kvHeads * k + indexer) * passes(i);
     into.v += kvHeads * v * passes(i);
   }
   // the layer that guesses ahead is a full attention layer of its own, the last one in the file
@@ -171,6 +222,18 @@ export function describe(path: string, header: Awaited<ReturnType<typeof readGgu
   const mtpKv = { k: lastKvHeads * lastK, v: lastKvHeads * (num(a("attention.value_length")) || lastK) };
   const template = text(m["tokenizer.chat_template"]);
   const parts = Number(basename(path).match(SPLIT)?.[2] ?? 1);
+  // the token tables, measured when the tensor list says (a split model's later parts add theirs: ModelFinder),
+  // else guessed from the header: Qwen4's n-gram table has a row for each entry of its heads' ranges; a small
+  // Gemma's, a row for each token with a few values for each layer
+  const vocab = vocabSize(m["tokenizer.ggml.tokens"]);
+  const width = num(a("embedding_length_per_layer_input"));
+  const offsets = a("ple.head_offsets"),
+    ranges = a("ple.head_vocab_sizes");
+  const rows =
+    Array.isArray(offsets) && Array.isArray(ranges)
+      ? Math.max(0, ...ranges.map((n, h) => num(offsets[h]) + num(n)))
+      : vocab * layers;
+  const found = tablesIn(header);
   return {
     path,
     file: basename(path),
@@ -187,11 +250,17 @@ export function describe(path: string, header: Awaited<ReturnType<typeof readGgu
     kvFull,
     kvSwa,
     window: num(a("attention.sliding_window")),
-    // Granite Switch puts a router there, not a layer that guesses: llama.cpp refuses it MTP (as in Inktyset)
-    mtp: arch === "granite-switch" ? 0 : num(a("nextn_predict_layers")),
+    mtp,
     mtpKv,
-    tokenTable: vocabSize(m["tokenizer.ggml.tokens"]) * embedding,
-    layerTable: vocabSize(m["tokenizer.ggml.tokens"]) * num(a("embedding_length_per_layer_input")) * layers,
+    tokenTable: found.token || Math.round(vocab * embedding * GUESS_BYTES),
+    layerTable: found.layer || Math.round(rows * width * GUESS_BYTES),
+    sampling: Object.fromEntries(
+      Object.entries(SAMPLING).flatMap(([key, option]) => {
+        const v = m[`general.sampling.${key}`];
+        // stored as 32-bit floats: 0.95 reads 0.949999988
+        return typeof v === "number" ? [[option, Number(v.toPrecision(6))]] : [];
+      }),
+    ),
     tools: /\btools?\b/.test(template),
     reasoning: /<think>|reasoning|enable_thinking|thinking/i.test(template),
     mmproj: [],
@@ -202,7 +271,14 @@ interface Seen {
   size: number;
   mtime: number;
   model: ModelFile | null;
+  /** A split model's later part: the token tables in it, in bytes (Qwen4's n-gram table is alone in the last). */
+  tables?: { token: number; layer: number };
+  /** What llamatop read then (SEEN): an older one's entries are read again. */
+  v?: number;
 }
+
+/** 2: token tables in bytes, measured from the tensor lists, and later parts read for theirs; 3: sampling. */
+const SEEN = 3;
 
 /** The .gguf files under `root`, `depth` levels down (hidden folders and node_modules skipped). */
 async function ggufsUnder(root: string, depth: number, out: string[]) {
@@ -241,6 +317,7 @@ export class ModelFinder {
 
     const byReal = new Map<string, ModelFile>();
     const splitSizes = new Map<string, number>(); // first part's path → all parts' size
+    const partTables = new Map<string, { token: number; layer: number }[]>(); // … → its later parts' tables
     const keep = new Set<string>();
     for (const path of paths) {
       const split = basename(path).match(SPLIT);
@@ -250,30 +327,38 @@ export class ModelFinder {
       } catch {
         continue; // a broken link
       }
+      keep.add(path);
+      let seen = this.#seen.get(path);
+      // (read again when the file changed, or was read by an older llamatop)
+      const stale = !seen || seen.size !== info.size || seen.mtime !== info.mtimeMs || seen.v !== SEEN;
       if (split && split[1] !== "00001") {
         const first = path.replace(SPLIT, `-00001-of-${split[2]}.gguf`);
         splitSizes.set(first, (splitSizes.get(first) ?? 0) + info.size);
+        if (stale) {
+          let tables = { token: 0, layer: 0 };
+          try {
+            tables = tablesIn(await readGguf(path));
+          } catch {
+            /* still downloading */
+          }
+          seen = { size: info.size, mtime: info.mtimeMs, model: null, tables, v: SEEN };
+          this.#seen.set(path, seen);
+        }
+        const t = seen!.tables;
+        if (t && (t.token || t.layer)) partTables.set(first, [...(partTables.get(first) ?? []), t]);
         continue;
       }
-      keep.add(path);
-      let seen = this.#seen.get(path);
-      // (read again when the file changed, or was read by a llamatop that didn't know MTP or Gemma's per-layer
-      // token table yet)
-      if (
-        !seen ||
-        seen.size !== info.size ||
-        seen.mtime !== info.mtimeMs ||
-        (seen.model && (seen.model.mtpKv === undefined || seen.model.layerTable === undefined))
-      ) {
+      if (stale) {
         let model: ModelFile | null = null;
         try {
           model = describe(path, await readGguf(path), info.size);
         } catch {
           /* not a GGUF after all, or still downloading: left out */
         }
-        seen = { size: info.size, mtime: info.mtimeMs, model };
+        seen = { size: info.size, mtime: info.mtimeMs, model, v: SEEN };
         this.#seen.set(path, seen);
       }
+      if (!seen) continue;
       if (!seen.model) continue;
       const real = await realpath(path).catch(() => path);
       if (!byReal.has(real)) byReal.set(real, { ...seen.model, mmproj: [] });
@@ -281,7 +366,15 @@ export class ModelFinder {
     for (const path of this.#seen.keys()) if (!keep.has(path)) this.#seen.delete(path);
 
     const all = [...byReal.values()];
-    for (const m of all) m.size += splitSizes.get(m.path) ?? 0;
+    for (const m of all) {
+      m.size += splitSizes.get(m.path) ?? 0;
+      // a table in a later part, measured: in place of the first part's guess
+      const tables = partTables.get(m.path) ?? [];
+      const token = tables.reduce((n, t) => n + t.token, 0),
+        layer = tables.reduce((n, t) => n + t.layer, 0);
+      if (token) m.tokenTable = token;
+      if (layer) m.layerTable = layer;
+    }
     // a model's mmproj: the projectors in its own folder
     for (const m of all) {
       if (m.kind !== "model") continue;
@@ -312,8 +405,11 @@ export interface Estimate {
   kv: number;
   /** Guessing ahead (MTP): its layer's weights and its own KV cache; 0 when the run doesn't. */
   mtp: number;
-  /** The token tables, at most (8-bit values): the part llama.cpp always keeps in the computer's memory. */
+  /** The token tables: the part llama.cpp always keeps on the computer's side, however many layers are on the
+   * card (its memory tables count them with the computer's memory, read from the disk or not). */
   tokenTable: number;
+  /** The table read from the disk as needed (lazyTable): in the file, not in the memory needed (not in total). */
+  disk: number;
   total: number;
   /** The tokens the KV cache is for (the model's own context when the run sets none). */
   tokens: number;
@@ -331,17 +427,22 @@ export function memoryEstimate(
   cacheV = "f16",
   mmproj = 0,
   mtp = false,
+  lazy = "auto",
 ): Estimate {
   const bk = KV_BYTES[cacheK] ?? 2,
     bv = KV_BYTES[cacheV] ?? 2;
   const tokens = ctx || m.contextLength;
   const swaTokens = Math.min(tokens, m.window + 512); // the window, plus a batch's worth
   const kv = tokens * (m.kvFull.k * bk + m.kvFull.v * bv) + swaTokens * (m.kvSwa.k * bk + m.kvSwa.v * bv);
-  // MTP: its layers' share of the file (a layer's worth each), and a KV cache of their own as long as the context
+  const tokenTable = (m.tokenTable ?? 0) + (m.layerTable ?? 0);
+  // MTP: its layers' share of the layers (a layer's worth each, the tables left out: Qwen4's is a third of the
+  // file), and a KV cache of their own as long as the context
   const guess =
     mtp && m.mtp > 0 && m.layers > 0
-      ? (m.size / m.layers) * m.mtp + m.mtp * tokens * ((m.mtpKv?.k ?? 0) * bk + (m.mtpKv?.v ?? 0) * bv)
+      ? ((m.size - tokenTable) / m.layers) * m.mtp +
+        m.mtp * tokens * ((m.mtpKv?.k ?? 0) * bk + (m.mtpKv?.v ?? 0) * bv)
       : 0;
-  const tokenTable = ((m.tokenTable ?? 0) + (m.layerTable ?? 0)) * KV_BYTES.q8_0;
-  return { weights: m.size, mmproj, kv, mtp: guess, tokenTable, total: m.size + mmproj + kv + guess, tokens };
+  const disk = lazyTable(m, lazy) ? m.layerTable : 0;
+  const weights = m.size - disk;
+  return { weights, mmproj, kv, mtp: guess, tokenTable, disk, total: weights + mmproj + kv + guess, tokens };
 }

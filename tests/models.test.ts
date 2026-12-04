@@ -2,7 +2,7 @@ import { fakeModel, scratch } from "./_env.ts";
 import { symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
-import { readGguf, writeGguf } from "../src/gguf.ts";
+import { readGguf, tensorBytes, writeGguf } from "../src/gguf.ts";
 import { describe as describeModel, memoryEstimate, ModelFinder, quantOf } from "../src/models.ts";
 
 test("gguf: values after a long token array are read, the array only counted", async () => {
@@ -82,6 +82,7 @@ test("models: the KV cache counts only attention layers, and sliding-window laye
     mmproj: 300,
     mtp: 0,
     tokenTable: 0,
+    disk: 0,
     kv: 1000 * (512 * 2 + 512 * 2),
     total: 1300 + 1000 * (512 * 2 + 512 * 2),
     tokens: 1000,
@@ -189,8 +190,85 @@ test("models: a small Gemma's per-layer token table counts with the token table,
     } as unknown as Parameters<typeof describeModel>[1],
     5.3e9,
   )!;
-  expect(m.tokenTable).toBe(262144 * 2560);
-  expect(m.layerTable).toBe(262144 * 256 * 42);
+  // no tensor list: guessed at 8 bits a value
+  expect(m.tokenTable).toBe(Math.round(262144 * 2560 * (34 / 32)));
+  expect(m.layerTable).toBe(Math.round(262144 * 256 * 42 * (34 / 32)));
   // llama.cpp keeps 2730 MiB of it there in Q6_K (525 + 2205): the estimate, at 8 bits, is at least that
-  expect(memoryEstimate(m, 32768).tokenTable / 2 ** 20).toBeGreaterThan(2730);
+  const est = memoryEstimate(m, 32768);
+  expect(est.tokenTable / 2 ** 20).toBeGreaterThan(2730);
+  // 2.7 GB: loaded, not read from the disk (unless asked)
+  expect(est.disk).toBe(0);
+  expect(memoryEstimate(m, 32768, "f16", "f16", 0, false, "on").disk).toBe(m.layerTable);
+});
+
+test("gguf: the tensor list is read, and a tensor's size from its type", async () => {
+  const dir = scratch("gguf-tensors");
+  // Qwen4's n-gram table in Unsloth's UD-Q4_K_XL: IQ4_NL (20), 128 values a row, 160 003 584 rows
+  const engram = { name: "per_layer_token_embd.weight", type: 20, dims: [128, 160003584] };
+  writeFileSync(join(dir, "t.gguf"), writeGguf({ "general.architecture": "llama" }, [engram]));
+  const h = await readGguf(join(dir, "t.gguf"));
+  expect(h.tensors).toEqual([engram]);
+  expect(tensorBytes(engram)).toBe(11_520_258_048); // 11.5 GB, the file's size
+  expect(tensorBytes({ name: "x", type: 999, dims: [1] })).toBeNull();
+  // a header that ends before its tensors (counted, not listed)
+  writeFileSync(join(dir, "c.gguf"), writeGguf({ "general.architecture": "llama" }, 3));
+  expect((await readGguf(join(dir, "c.gguf"))).tensors).toBeNull();
+});
+
+test("models: Qwen4's n-gram table, alone in the last part, is measured, and read from the disk", async () => {
+  const dir = scratch("qwen4");
+  const meta = {
+    "general.architecture": "qwen4exp",
+    "qwen4exp.block_count": 41,
+    "qwen4exp.context_length": 1048576,
+    "qwen4exp.embedding_length": 2048,
+    "qwen4exp.attention.head_count": 16,
+    "qwen4exp.attention.head_count_kv": 2,
+    "qwen4exp.attention.key_length": 256,
+    "qwen4exp.attention.value_length": 256,
+    "qwen4exp.nextn_predict_layers": 1,
+    "qwen4exp.full_attention_interval": 4,
+    // every fourth layer attention, and the last (the one that guesses ahead)
+    "qwen4exp.attention.recurrent_layers": Array.from({ length: 41 }, (_, i) => i < 40 && (i + 1) % 4 !== 0),
+    "qwen4exp.attention.compress_ratios": Array.from({ length: 41 }, (_, i) =>
+      i === 40 || (i + 1) % 4 === 0 ? 4 : 0,
+    ),
+    "qwen4exp.attention.indexer.key_length": 128,
+    "qwen4exp.embedding_length_per_layer_input": 128,
+    "qwen4exp.ple.head_offsets": [0, 10000019],
+    "qwen4exp.ple.head_vocab_sizes": [10000019, 10000079],
+    // Qwen's own sampling settings, as Unsloth's files carry them (top_k a whole number: stored as one)
+    "general.sampling.temp": 1.5,
+    "general.sampling.top_p": 0.95,
+    "general.sampling.top_k": 20,
+  };
+  const first = join(dir, "UD-Q4_K_XL", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf");
+  fakeModel(first, meta, [{ name: "token_embd.weight", type: 20, dims: [2048, 248320] }]);
+  const finder = new ModelFinder();
+  // the last part not there yet (or left out for another table, --ple): its table guessed from the header
+  let [m] = await finder.find([dir]);
+  expect(m.tokenTable).toBe((2048 * 248320 * 18) / 32);
+  expect(m.layerTable).toBe(Math.round(20000098 * 128 * (34 / 32)));
+  writeFileSync(
+    join(dir, "UD-Q4_K_XL", "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"),
+    writeGguf({ "split.no": 1 }, [{ name: "per_layer_token_embd.weight", type: 20, dims: [128, 160003584] }]),
+  );
+  [m] = await finder.find([dir]);
+  expect(m.layerTable).toBe(11_520_258_048);
+  // read as 32-bit floats (0.949999988), shown as written
+  expect(m.sampling).toEqual({ temp: 1.5, topP: 0.95, topK: 20 });
+  // 10 attention layers of the model's 40 (the 41st guesses ahead): 2 heads × 256, and the indexer's 2 × 128
+  expect(m.kvFull).toEqual({ k: 10 * (512 + 256), v: 10 * 512 });
+  // over 4 GiB: read from the disk as needed, so not in the memory it needs (but kept with the token tables,
+  // as llama.cpp's memory table counts it)
+  const size = 36e9;
+  const est = memoryEstimate({ ...m, size }, 32768);
+  expect(est.disk).toBe(m.layerTable);
+  expect(est.weights).toBe(size - m.layerTable);
+  expect(est.tokenTable).toBe(m.tokenTable + m.layerTable);
+  expect(memoryEstimate({ ...m, size }, 32768, "f16", "f16", 0, false, "off").disk).toBe(0);
+  // MTP: a layer's share of the layers, the tables left out
+  const mtp = memoryEstimate({ ...m, size }, 0, "f16", "f16", 0, true).mtp;
+  expect(mtp).toBeGreaterThan((size - est.tokenTable) / 41);
+  expect(mtp).toBeLessThan(size / 41 + 1048576 * 2 * 512 * 2);
 });
