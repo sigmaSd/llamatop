@@ -368,6 +368,11 @@ export class Core {
             this.#lastUsed.set(name, Date.now());
             this.changed();
           },
+          unload: async (name) => {
+            const run = this.runs.find((r) => r.name === name);
+            if (!run) throw new GatewayError(404, `llamatop has no run named "${name}"`);
+            await this.processes.stop(run.id);
+          },
         },
         { port: this.settings.gatewayPort, key: () => this.settings.gatewayKey },
       );

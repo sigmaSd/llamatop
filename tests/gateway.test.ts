@@ -62,6 +62,33 @@ test("gateway: the runs are listed, and only with the key", async () => {
   }
 });
 
+spawns("gateway: a run started on request is stopped by /models/unload, with the key", async () => {
+  const { core, alpha, ask, url } = await setup("gw-unload");
+  try {
+    expect((await ask({ model: "Alpha-Q4_K_M", messages: [{ role: "user", content: "hi" }] })).status).toBe(
+      200,
+    );
+    expect(core.processes.get(alpha.id)?.phase).toBe("ready");
+    const unload = (body: unknown, key = "gw-key") =>
+      fetch(`${url}/models/unload`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+        body: JSON.stringify(body),
+      });
+    expect((await unload({ model: "Alpha-Q4_K_M" }, "wrong")).status).toBe(401);
+    expect(core.processes.get(alpha.id)?.phase).toBe("ready");
+    expect((await unload({ model: "Nope" })).status).toBe(404);
+    expect((await unload({})).status).toBe(400);
+    const r = await unload({ model: "Alpha-Q4_K_M" });
+    expect(await r.json()).toEqual({ success: true });
+    expect(core.processes.get(alpha.id)?.phase).toBe("stopped");
+    // already stopped: nothing to do, still fine
+    expect((await unload({ model: "Alpha-Q4_K_M" })).status).toBe(200);
+  } finally {
+    await core.stop();
+  }
+});
+
 spawns(
   "gateway: a request starts its run, reaches it with the run's flags and env, and streams back",
   async () => {

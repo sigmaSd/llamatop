@@ -25,8 +25,8 @@ are made too, but **untested**: [tell us how they do](https://github.com/sigmaSd
   builds) says what each graphics card would hold, what stays in the computer's memory, and what `--fit` would
   change to make it fit.
 - **One address for every run**: a gateway on `127.0.0.1:9931/v1` (OpenAI-compatible) hands each request to the
-  run named in its `model`, starting it first if it's set to start on request. An *exclusive* run stops the
-  others, for models that don't fit together.
+  run named in its `model`, starting it first if it's set to start on request, and `POST /models/unload {"model": …}` stops one. An
+  *exclusive* run stops the others, for models that don't fit together.
 - **pi and opencode**: turn a run on for either and it's in its config at once, kept up to date as you change
   the run. llamatop writes only its own `llamatop` provider into `~/.pi/agent/models.json` or
   `~/.config/opencode/opencode.json`; the rest of the file stays as it was, and the file from before llamatop

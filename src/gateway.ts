@@ -2,7 +2,8 @@
 // need one provider whatever runs exist. A request names its run in the body's "model" (the run's name); the
 // gateway hands it to that run's llama-server, with the run's own key, and streams the answer back as it comes
 // (server-sent events included). A run that isn't started is started first when it's marked "start on
-// request" (src/core.ts ensure). GET /v1/models lists the runs.
+// request" (src/core.ts ensure). GET /v1/models lists the runs; POST /models/unload {"model": name} stops one
+// (llama.cpp's router has the same), so a client that started a run on request can give its memory back.
 //
 // Who may use it: requests addressed to 127.0.0.1 / localhost on its port only (no DNS rebinding from a web
 // page), carrying the gateway's key (Authorization: Bearer, written into pi's and opencode's configs). No
@@ -21,6 +22,8 @@ export interface GatewayRuns {
   /** The one run up, when a request names none (GET /props, /slots…). */
   only(): Running | null;
   used(name: string): void;
+  /** Stops the run named; throws a GatewayError when there's none of that name. */
+  unload(name: string): Promise<void>;
 }
 
 export class GatewayError extends Error {
@@ -118,6 +121,18 @@ export async function startGateway(
           })),
         }),
       );
+    }
+    if (req.method === "POST" && (path === "/v1/models/unload" || path === "/models/unload")) {
+      let name: unknown;
+      try {
+        name = (JSON.parse((await readBody(req)).toString("utf8")) as { model?: unknown }).model;
+      } catch {
+        /* said below */
+      }
+      if (typeof name !== "string" || !name) throw new GatewayError(400, 'say which run in "model"');
+      await runs.unload(name);
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end('{"success":true}');
     }
     if (req.method === "GET" && path === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
