@@ -167,6 +167,15 @@ export const OPTIONS: Option[] = [
     group: "Memory",
   },
   {
+    key: "cacheRam",
+    flag: "--cache-ram",
+    label: "Saved conversations (MiB)",
+    help: "The computer's memory kept for conversations already read, so going back to one doesn't read it all again. Smaller when the model spills into the computer's memory: more would push the model out of it. 0: none",
+    kind: "number",
+    placeholder: "8192",
+    group: "Memory",
+  },
+  {
     key: "flashAttn",
     flag: "-fa",
     label: "Flash attention",
@@ -411,12 +420,43 @@ export function quote(arg: string): string {
   return /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
 }
 
-/** The flags of a run, in the form's order, then the extra ones. */
-/** What llamatop knows besides the run: the model has a layer to guess ahead with, and the build can use it. */
+/** What llamatop knows besides the run: the model has a layer to guess ahead with, and the build can use it; the
+ * memory for saved conversations (--cache-ram, MiB) a run that sets none gets (cacheRamDefault). */
 export interface Can {
   mtp?: boolean;
+  cacheRam?: number;
 }
 
+/** The computer's memory left to everything but the run and its cache, in MiB: the desktop, a browser with a few tabs,
+ * an editor, llamatop's window, pi or opencode, and the system's own. 5 GiB: on a 32 GB computer with Qwen4 holding
+ * 23.4 GB of it (experts and n-gram table), opencode's session and a 2.2 GB cache left 4.4 GB available and 3.6 GB
+ * in swap, and less than that is where the model's pages start going back to the disk (the stalls of 0.1.11). */
+export const CACHE_RAM_HEADROOM = 5120;
+/** llama-server's own default (MiB), and the most a run gets: a few long conversations of any model. */
+export const CACHE_RAM_MAX = 8192;
+/** The least a run gets when anything is left at all: a few of a hybrid model's saved states (Qwen4's: 68 MB each). */
+export const CACHE_RAM_FLOOR = 512;
+
+/**
+ * The memory for saved conversations (llama-server's prompt cache, --cache-ram) for a run that sets none, in MiB:
+ * what's left of the computer's `ramMiB` once the run's own part of it (`runMiB`: experts, token tables, buffers kept
+ * there) and the headroom are taken, at most llama.cpp's 8192. Little left: the floor; nothing: 0, which turns the
+ * cache off. llama.cpp's fixed 8192 is fine for a model on the card, but one that spills into the computer's memory
+ * loses its pages to the cache as it grows, and every word then waits on the disk.
+ */
+export function cacheRamDefault(ramMiB: number, runMiB: number): number {
+  const left = Math.floor(ramMiB - runMiB - CACHE_RAM_HEADROOM);
+  if (left <= 0) return 0;
+  return Math.min(CACHE_RAM_MAX, Math.max(CACHE_RAM_FLOOR, left));
+}
+
+/** The run sets its own --cache-ram, in the form or typed in extra args: llamatop adds none. */
+export function ownCacheRam(run: Run): boolean {
+  if (run.options.cacheRam !== undefined && run.options.cacheRam !== "") return true;
+  return splitArgs(run.extraArgs).some((a) => a === "--cache-ram" || a === "-cram");
+}
+
+/** The flags of a run, in the form's order, then the extra ones. */
 export function runArgs(run: Run, can: Can = {}): string[] {
   const args = ["-m", run.model];
   if (run.mmproj) args.push("--mmproj", run.mmproj);
@@ -437,6 +477,8 @@ export function runArgs(run: Run, can: Can = {}): string[] {
     if (mtp === "on" || (mtp === "auto" && can.mtp)) args.push("--spec-type", "draft-mtp");
     else if (mtp === "off" && can.mtp) args.push("--spec-type", "none");
   }
+  // the memory for saved conversations: worked out for the run (cacheRamDefault) when it sets none of its own
+  if (can.cacheRam !== undefined && !ownCacheRam(run)) args.push("--cache-ram", String(can.cacheRam));
   args.push(...extra);
   return args;
 }

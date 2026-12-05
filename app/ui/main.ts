@@ -10,7 +10,7 @@
 import "./desktop.ts";
 import type { Core } from "../../src/core.ts";
 import type { Fit } from "../../src/fit.ts";
-import { OPTIONS, type Option } from "../../src/runs.ts";
+import { CACHE_RAM_FLOOR, CACHE_RAM_HEADROOM, CACHE_RAM_MAX, OPTIONS, type Option } from "../../src/runs.ts";
 import { isHostBuffer } from "../../src/processes.ts";
 
 type State = ReturnType<Core["state"]>;
@@ -729,7 +729,9 @@ function optionField(run: RunView, o: Option) {
   const v = run.options[o.key];
   // the model's own value, which llama.cpp uses when the field is empty (Qwen4: temperature 1.0, top-k 20)
   const own = run.defaults?.[o.key];
-  const placeholder = own !== undefined ? String(own) : o.placeholder;
+  // saved conversations: llamatop's figure for the run when it sets none (src/runs.ts cacheRamDefault)
+  const worked = o.key === "cacheRam" ? run.cacheRam : null;
+  const placeholder = worked ? String(worked.mib) : own !== undefined ? String(own) : o.placeholder;
   const save = (value: unknown) => {
     const options: Record<string, unknown> = { ...run.options, [o.key]: value };
     void update(run, { options });
@@ -766,7 +768,11 @@ function optionField(run: RunView, o: Option) {
       onchange: (e: Event) => save((e.target as HTMLInputElement).value.trim()),
     });
   }
-  const help = [o.help, own !== undefined ? "Empty: the model's own, from its file" : ""].filter(Boolean);
+  const help = [
+    o.help,
+    own !== undefined ? "Empty: the model's own, from its file" : "",
+    worked ? cacheRamNote(worked) : "",
+  ].filter(Boolean);
   return h(
     "label",
     { class: "field", title: o.flag },
@@ -774,6 +780,17 @@ function optionField(run: RunView, o: Option) {
     input,
     help.length ? h("small", null, help.join(". ")) : null,
   );
+}
+
+/** Where the run's figure for saved conversations comes from, in a line. */
+function cacheRamNote(c: NonNullable<RunView["cacheRam"]>) {
+  const from =
+    `of the computer's ${mib(c.ram)}, once the run takes ${mib(c.run)} and ${mib(CACHE_RAM_HEADROOM)} is kept for ` +
+    `everything else${c.from === "model" ? " (all of the model counted until llama.cpp says what goes on the card)" : ""}`;
+  if (c.mib === 0) return `Empty: 0 (none), as nothing is left ${from}`;
+  if (c.mib >= CACHE_RAM_MAX) return `Empty: ${c.mib}, llama.cpp's own, as that much is left ${from}`;
+  if (c.mib <= CACHE_RAM_FLOOR) return `Empty: ${c.mib}, the least it gets, as little is left ${from}`;
+  return `Empty: ${c.mib}, what's left ${from}`;
 }
 
 const blankEnv = new Map<string, number>(); // rows added but not filled in yet, per run

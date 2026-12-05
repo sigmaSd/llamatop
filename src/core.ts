@@ -33,6 +33,7 @@ import { type Gateway, GatewayError, startGateway } from "./gateway.ts";
 import { commonFolders, memoryEstimate, type ModelFile, ModelFinder } from "./models.ts";
 import { launchKey, noTotals, Processes, rate, type Running, type Totals } from "./processes.ts";
 import {
+  cacheRamDefault,
   type Can,
   cleanEnv,
   cleanName,
@@ -41,6 +42,7 @@ import {
   lazyMode,
   mapped,
   nameFor,
+  ownCacheRam,
   type Run,
   splitArgs,
   runArgs,
@@ -106,6 +108,16 @@ function writeJson(path: string, value: unknown) {
   const tmp = `${path}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
   renameSync(tmp, path);
+}
+
+/** The memory for a run's saved conversations (--cache-ram) when it sets none, in MiB (src/runs.ts
+ * cacheRamDefault): `run`, its own part of the computer's `ram`, from where llama-fit-params put it ("fit"), or from
+ * its model's header with all of it counted there ("model": no llama-fit-params beside its build, or not asked yet). */
+export interface CacheRam {
+  mib: number;
+  run: number;
+  ram: number;
+  from: "fit" | "model";
 }
 
 /** A run's tokens and seconds over every start with the settings it was `launched` with (speeds.json). */
@@ -554,7 +566,7 @@ export class Core {
       ? others
       : others.filter((p) => this.runs.find((r) => r.id === p.runId)?.exclusive);
     await Promise.all(toStop.map((p) => this.processes.stop(p.runId)));
-    const can = this.can(run);
+    const can: Can = { ...this.can(run), cacheRam: await this.#cacheRamAtStart(run) };
     try {
       return await this.processes.start(run, this.binaryFor(run), { can });
     } catch (e) {
@@ -562,7 +574,9 @@ export class Core {
       if (can.mtp && String(run.options.mtp ?? "auto") === "auto" && !this.#noMtp.has(run.model)) {
         this.#noMtp.add(run.model);
         try {
-          return await this.processes.start(run, this.binaryFor(run), { can: this.can(run) });
+          return await this.processes.start(run, this.binaryFor(run), {
+            can: { ...this.can(run), cacheRam: can.cacheRam },
+          });
         } catch (e2) {
           throw new UserError((e2 as Error).message);
         }
@@ -592,6 +606,69 @@ export class Core {
   }
 
   /**
+   * The memory for saved conversations (--cache-ram) of a run that sets none, worked out as it starts: from where
+   * llama-fit-params puts it, with the cards' memory as it is then (the runs it stops already stopped).
+   */
+  async #cacheRamAtStart(run: Run): Promise<number | undefined> {
+    if (ownCacheRam(run)) return undefined;
+    // already started: processes.start waits for it, and the figure it started with stays
+    const live = this.processes.get(run.id);
+    if (live && (live.phase === "loading" || live.phase === "ready")) return this.cacheRam(run)?.mib;
+    const { fit } = await this.fit(run.id);
+    const c = this.#cacheRamFrom(run, fit);
+    this.#cacheRams.set(run.id, { ...c, key: this.#cacheRamKey(run) });
+    return c.mib;
+  }
+
+  /** What each run's saved conversations get, worked out at its start or when its page asked where it would go, for
+   * the run as it was then (`key`). */
+  readonly #cacheRams = new Map<string, CacheRam & { key: string }>();
+  #cacheRamKey(run: Run) {
+    return launchKey(this.binaryFor(run), runArgs(run), run.env);
+  }
+
+  /** cacheRamDefault for `run`, from what `fit` puts in the computer's memory (its part of the model, the token
+   * tables included, its context and its compute buffers). */
+  #cacheRamFrom(run: Run, fit: Fit | null): CacheRam {
+    const ram = Math.floor(totalmem() / 2 ** 20);
+    let used: number;
+    if (fit) used = fit.host.model + fit.host.context + fit.host.compute;
+    else {
+      // without llama-fit-params nothing says what goes on the card: all of it is counted in the computer's memory
+      const est = this.#estimate(run);
+      used = est ? (est.total + est.disk) / 2 ** 20 : 0;
+    }
+    return { mib: cacheRamDefault(ram, used), run: Math.round(used), ram, from: fit ? "fit" : "model" };
+  }
+
+  /** The memory for saved conversations llamatop gives the run (src/runs.ts cacheRamDefault): what it started with,
+   * or was last worked out for it as it is now; else from its model alone. null: the run sets its own. */
+  cacheRam(run: Run): CacheRam | null {
+    if (ownCacheRam(run)) return null;
+    const known = this.#cacheRams.get(run.id);
+    if (known?.key === this.#cacheRamKey(run)) {
+      const { key: _, ...c } = known;
+      return c;
+    }
+    return this.#cacheRamFrom(run, null);
+  }
+
+  /** The header's estimate of the run's memory (src/models.ts memoryEstimate); null: its model is gone. */
+  #estimate(run: Run) {
+    const m = this.model(run.model);
+    if (!m) return null;
+    return memoryEstimate(
+      m,
+      Number(run.options.ctx) || 0,
+      String(run.options.cacheK ?? "f16"),
+      String(run.options.cacheV ?? "f16"),
+      run.mmproj ? (this.model(run.mmproj)?.size ?? 0) : 0,
+      this.guesses(run),
+      lazyMode(run),
+    );
+  }
+
+  /**
    * Where a run would go in memory, as llama.cpp works it out (src/fit.ts); null with the reason when its build
    * has no llama-fit-params. `busy`: other runs are loaded, so the cards' free memory doesn't count what they hold.
    */
@@ -609,8 +686,16 @@ export class Core {
     if (now !== this.#fitLive) this.#fitter.forget();
     this.#fitLive = now;
     try {
+      const fit = withBlocks(await this.#fitter.fit(run, this.binaryFor(run)), this.#loopedLayers(run));
+      // not while it's loaded: the cards' memory it holds would move it into the computer's in the figures
+      if (!self) {
+        const c = { ...this.#cacheRamFrom(run, fit), key: this.#cacheRamKey(run) };
+        const was = this.cacheRam(run);
+        this.#cacheRams.set(id, c);
+        if (was?.mib !== c.mib || was.run !== c.run) this.changed(); // the run's page shows it
+      }
       return {
-        fit: withBlocks(await this.#fitter.fit(run, this.binaryFor(run)), this.#loopedLayers(run)),
+        fit,
         why: "",
         busy: live.map((p) => p.name),
         self,
@@ -820,28 +905,19 @@ export class Core {
       runs: this.runs.map((run) => {
         const p = this.processes.get(run.id);
         const m = this.model(run.model);
-        const mmproj = run.mmproj ? (this.model(run.mmproj)?.size ?? 0) : 0;
         const known = this.#speeds[run.id];
+        const cacheRam = this.cacheRam(run);
         return {
           ...run,
           missing: !m,
-          command: commandLine(run, this.binaryFor(run), this.can(run)),
+          command: commandLine(run, this.binaryFor(run), { ...this.can(run), cacheRam: cacheRam?.mib }),
+          cacheRam,
           mtp: this.can(run).mtp === true,
           mapped: mapped(run),
           guesses: this.guesses(run),
           // what llama.cpp uses for an option the run leaves empty, when the model's file says (else its own)
           defaults: m?.sampling ?? {},
-          memory: m
-            ? memoryEstimate(
-                m,
-                Number(run.options.ctx) || 0,
-                String(run.options.cacheK ?? "f16"),
-                String(run.options.cacheV ?? "f16"),
-                mmproj,
-                this.guesses(run),
-                lazyMode(run),
-              )
-            : null,
+          memory: this.#estimate(run),
           context: Number(run.options.ctx) || m?.contextLength || 0,
           lastUsed: used(run.name),
           // its speed on average, kept from its earlier starts: what it's like when it's not running

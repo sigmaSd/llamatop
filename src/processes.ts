@@ -238,7 +238,8 @@ export class Processes {
       startedAt: Date.now(),
       readyAt: 0,
       error: "",
-      launched: launchKey(binary, runArgs(run, opts.can), run.env),
+      // the memory for saved conversations llamatop worked out follows the computer's memory, not the run: left out
+      launched: launchKey(binary, runArgs(run, { ...opts.can, cacheRam: undefined }), run.env),
       speed: { prompt: 0, predicted: 0, busy: 0 },
       totals: noTotals(),
       last: null,

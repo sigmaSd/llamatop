@@ -1,5 +1,7 @@
 import { expect, test } from "vite-plus/test";
 import {
+  CACHE_RAM_FLOOR,
+  cacheRamDefault,
   cleanEnv,
   cleanName,
   cleanOptions,
@@ -8,6 +10,7 @@ import {
   loadMode,
   mapped,
   nameFor,
+  ownCacheRam,
   type Run,
   runArgs,
   splitArgs,
@@ -108,4 +111,33 @@ test("runs: the load mode, the form's or typed (the last said); a file not mappe
   expect(loadMode(run({ options: { loadMode: "none" }, extraArgs: "-lm mmap" }))).toBe("mmap");
   expect(mapped(run({ extraArgs: "--no-mmap" }))).toBe(false);
   expect(mapped(run({ options: { loadMode: "mmap+mlock" } }))).toBe(true);
+});
+
+test("runs: saved conversations get what the computer's memory leaves once the run is in it", () => {
+  const ram = 30807; // MiB: a 32 GB computer
+  // Qwen4 35B-A3B IQ4_XS on a 16 GB card, as measured: 12.4 GB of experts and the 11 GB n-gram table in the
+  // computer's memory, and its compute buffer there (145 MiB, as llama-fit-params gives it)
+  const qwen4 = 12698 + 11264 + 145;
+  expect(cacheRamDefault(ram, qwen4)).toBe(1580);
+  // a 4B model on the card (tests/fit.test.ts: its token table and a compute buffer left in the computer's memory)
+  expect(cacheRamDefault(ram, 497 + 276)).toBe(8192);
+  // a tight computer: a little left gets the least, none left turns the cache off
+  expect(cacheRamDefault(16000, 10700)).toBe(CACHE_RAM_FLOOR);
+  expect(cacheRamDefault(16000, 12000)).toBe(0);
+  expect(cacheRamDefault(8192, 0)).toBe(3072);
+});
+
+test("runs: the figure worked out is passed unless the run sets its own, in the form or typed", () => {
+  const args = (over: Partial<Run>) => runArgs(run(over), { cacheRam: 1580 }).join(" ");
+  expect(args({})).toContain("--cache-ram 1580");
+  expect(runArgs(run()).join(" ")).not.toContain("--cache-ram");
+  // their own value, 0 (none) included
+  expect(args({ options: { cacheRam: 4096 } })).toContain("--cache-ram 4096");
+  expect(args({ options: { cacheRam: 0 } }).match(/--cache-ram \S+/g)).toEqual(["--cache-ram 0"]);
+  expect(args({ extraArgs: "-cram -1" })).not.toContain("--cache-ram");
+  expect(args({ extraArgs: "--cache-ram 2048" }).match(/--cache-ram/g)).toHaveLength(1);
+  expect([ownCacheRam(run()), ownCacheRam(run({ options: { cacheRam: 0 } }))]).toEqual([false, true]);
+  // a run saved before the option: none of its own, so it gets the figure
+  expect(cleanOptions({ cacheRam: "" })).toEqual({});
+  expect(cleanOptions({ cacheRam: "0" })).toEqual({ cacheRam: 0 });
 });
