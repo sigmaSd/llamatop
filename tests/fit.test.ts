@@ -53,6 +53,19 @@ test("fit: a model --fit had to move, the layout it chose (the last table)", () 
   ).toBe("common_fit_params: failed to fit params to free device memory, abort");
 });
 
+test("fit: the layers on the card are its table's, not -ngl's (which counts Qwen4's MTP layer too)", () => {
+  // Qwen4 35B-A3B on a 16 GB card, MTP not loaded: llama-fit-params's last table says 41 layers, it prints -ngl 42
+  const log = `0.02.772.774 I common_memory_breakdown_print: | memory breakdown [MiB]                 | total    free     self   model   context   compute    unaccounted |
+0.02.772.775 I common_memory_breakdown_print: |   - ROCm0 (AMD Radeon RX 7600 XT)      | 16368 = 16185 + (15038 = 13617 +     863 +     516) +      -14855 |
+0.02.772.776 I common_memory_breakdown_print: |   - Host                               |                 16340 = 16312 +       0 +      28                |
+0.02.772.777 I common_params_fit_impl:   - ROCm0 (AMD Radeon RX 7600 XT): 41 layers (13 overflowing),  15038 MiB used,   1147 MiB free`;
+  const fit = parseFit(log, '-c 32768 -ngl 42 -ot "blk\\.28\\.ffn_(up|down|gate_up|gate)_(ch|)exps=CPU"');
+  expect(fit.layers).toEqual({ total: 41, partial: 13 });
+  expect(fit.fittedWords).toBe(
+    "32,768 tokens of context, 41 layers on the card, the experts of layer 28 in the computer's memory",
+  );
+});
+
 test("fit: --fit's options in words, an -ot pattern per layer as layer ranges", async () => {
   const { fittedInWords } = await import("../src/fit.ts");
   const ot = (n: number) => `blk\\.${n}\\.ffn_(up|down|gate_up|gate)_(ch|)exps=CPU`;

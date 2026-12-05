@@ -152,7 +152,7 @@ export function parseFit(log: string, printed: string): Omit<Fit, "vision"> {
     host,
     layers,
     fitted: printed.trim(),
-    fittedWords: fittedInWords(printed.trim()),
+    fittedWords: fittedInWords(printed.trim(), Infinity, layers?.total),
     changed,
     problem: problems.join("\n"),
     margin,
@@ -209,9 +209,11 @@ function overridesInWords(list: string, blocks = Infinity): string[] {
 /**
  * --fit's options in words: "32,768 tokens of context, 49 layers on the card, the experts of layers 23–48 and
  * part of layer 22's in the computer's memory" instead of one -ot pattern per layer. What it doesn't know stays as
- * printed.
+ * printed. `onCards`: the layers its last table put on the cards, said instead of -ngl's number: -ngl also counts a
+ * model's NextN (MTP) layers, which the loader counts but which hold nothing in the fit (common/fit.cpp hp_nsk), so
+ * Qwen4's 41 layers on the card are printed as -ngl 42.
  */
-export function fittedInWords(fitted: string, blocks = Infinity): string {
+export function fittedInWords(fitted: string, blocks = Infinity, onCards?: number): string {
   const words = (fitted.match(/"[^"]*"|\S+/g) ?? []).map((w) => w.replace(/^"(.*)"$/, "$1"));
   const out: string[] = [],
     rest: string[] = [];
@@ -225,7 +227,7 @@ export function fittedInWords(fitted: string, blocks = Infinity): string {
       out.push(
         Number(value) < 0 || Number(value) > blocks
           ? "every layer on the card"
-          : `${value} layers on the card`,
+          : `${onCards ?? value} layers on the card`,
       );
       i++;
     } else if ((flag === "-ot" || flag === "--override-tensor") && value !== undefined) {
