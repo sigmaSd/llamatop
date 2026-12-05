@@ -543,6 +543,10 @@ details > summary {
 :is(.bar, .legend) .vision {
   background: var(--vision);
 }
+/* read from the disk as needed, not held in memory: striped, muted */
+:is(.bar, .legend) .disk {
+  background: repeating-linear-gradient(135deg, var(--muted) 0 3px, transparent 3px 6px);
+}
 /* MTP: llamatop's estimate, striped (llama.cpp's own figures don't include it) */
 :is(.bar, .legend) .mtp {
   background: repeating-linear-gradient(135deg, var(--vision) 0 3px, transparent 3px 6px);

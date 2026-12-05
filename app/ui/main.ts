@@ -1154,12 +1154,15 @@ function askFit(run: RunView, key: string) {
 /**
  * The model's split between the cards and the computer's memory, as llama.cpp would load it: a bar when a real
  * part of it stays off the cards (every word then waits on the processor for that part), else one line. A few
- * hundred MB in the computer's memory is normal: llama.cpp keeps the token table there.
+ * hundred MB in the computer's memory is normal: llama.cpp keeps the token table there. `tokenTable` (MiB): all the
+ * token tables; `disk` (MiB): the part of them read from the disk as needed (src/models.ts Estimate), which
+ * llama.cpp counts with the computer's memory but which isn't held there.
  */
-function hostView(f: Fit, tokenTable: number): Kid[] {
+function hostView(f: Fit, tokenTable: number, disk: number): Kid[] {
   const onCards = f.devices.reduce((n, d) => n + d.model, 0);
   const off = f.host.model;
   const whole = onCards + off;
+  const fromDisk = Math.min(disk, off);
   // a looped model: its file's layers, and llama.cpp's count with each pass through the loop
   const passes = f.layers?.passes ? ` (${f.layers.passes} with its loop's passes)` : "";
   const layers = f.layers
@@ -1170,9 +1173,23 @@ function hostView(f: Fit, tokenTable: number): Kid[] {
   const rest = `context ${mib(f.host.context)}, compute ${mib(f.host.compute)}`;
   if (!f.devices.length)
     return [
-      h("p", { class: "sub", style: "margin-top: 6px" }, `Computer's memory: model ${mib(off)}, ${rest}.`),
+      h(
+        "p",
+        { class: "sub", style: "margin-top: 6px" },
+        fromDisk > 0
+          ? `Computer's memory: model ${mib(off - fromDisk)}, ${rest}. Read from the disk as needed: the big table, ${mib(fromDisk)}.`
+          : `Computer's memory: model ${mib(off)}, ${rest}.`,
+      ),
     ];
-  // the token table alone: on the card, as far as speed goes. Its size from the header when known (with room for
+  /** The token tables (`total` MiB of them) in words: the one kept in memory, and the one read from the disk. */
+  const tables = (total: number) => {
+    const kept = Math.max(0, total - fromDisk);
+    if (!fromDisk) return `the token tables (${mib(total)}, always there, a row read per word)`;
+    if (kept < 1)
+      return `the big table (${mib(fromDisk)}, read from the disk as needed, a row read per word)`;
+    return `the token table (${mib(kept)}, kept in memory) and the big table (${mib(fromDisk)}, read from the disk as needed), a row of each read per word`;
+  };
+  // the token tables alone: on the card, as far as speed goes. Their size from the header when known (with room for
   // llama.cpp's rounding), else a guess: under 1 GB and a tenth of the model
   const tableOnly = tokenTable > 0 ? off <= tokenTable + 64 : off < 1024 && off < whole * 0.1;
   if (tableOnly)
@@ -1181,28 +1198,31 @@ function hostView(f: Fit, tokenTable: number): Kid[] {
         "p",
         { class: "sub", style: "margin-top: 6px" },
         off > 0
-          ? `All of the model's layers on the card.${layers} Computer's side: the token tables (${mib(off)}, always there, a row read per word), ${rest}.`
+          ? `All of the model's layers on the card.${layers} Computer's side: ${tables(off)}, ${rest}.`
           : `All of the model on the card.${layers} Computer's memory: ${rest}.`,
       ),
     ];
-  // what costs speed: the model in the computer's memory beyond the token table
+  // what costs speed: the model in the computer's memory beyond the token tables
   const real = tokenTable > 0 ? Math.max(0, off - tokenTable) : off;
   const pct = (real / whole) * 100;
   const share = pct < 1 ? "under 1%" : `${Math.round(pct)}%`;
-  const beside =
-    tokenTable > 0 && off > real
-      ? `, besides the token tables (${mib(off - real)}, always there, a row read per word)`
-      : "";
+  const beside = tokenTable > 0 && off > real ? `, besides ${tables(off - real)}` : "";
   return [
     h(
       "p",
       { style: "margin-top: 10px" },
-      h("b", null, `The model: ${mib(onCards)} on the card, ${mib(off)} in the computer's memory`),
+      h(
+        "b",
+        null,
+        `The model: ${mib(onCards)} on the card, ${mib(off - fromDisk)} in the computer's memory` +
+          (fromDisk > 0 ? `, ${mib(fromDisk)} read from the disk as needed` : ""),
+      ),
     ),
     ...bar(
       [
         ["model", "on the card", onCards],
-        ["host", "in the computer's memory", off],
+        ["host", "in the computer's memory", off - fromDisk],
+        ["disk", "read from the disk", fromDisk],
       ],
       whole,
     ),
@@ -1276,7 +1296,7 @@ function placementView(run: RunView, est: RunView["memory"]): Kid[] {
       ? null
       : h("p", { style: "margin-top: 10px" }, "No graphics card: all of it in the computer's memory."),
     layers ? h("p", { class: "sub", style: "margin-top: 6px" }, layers.trim()) : null,
-    ...hostView(fitLike, (est?.tokenTable ?? 0) / MiB),
+    ...hostView(fitLike, (est?.tokenTable ?? 0) / MiB, (est?.disk ?? 0) / MiB),
   ];
 }
 
@@ -1490,7 +1510,7 @@ function memoryView(run: RunView) {
       f.devices.length
         ? null
         : h("p", { style: "margin-top: 10px" }, "No graphics card: all of it in the computer's memory."),
-      ...hostView(f, (est?.tokenTable ?? 0) / MiB),
+      ...hostView(f, (est?.tokenTable ?? 0) / MiB, (est?.disk ?? 0) / MiB),
       fitNote(run, f, (est?.mtp ?? 0) / MiB),
       a.self
         ? h(
