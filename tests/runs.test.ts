@@ -4,6 +4,9 @@ import {
   cleanName,
   cleanOptions,
   commandLine,
+  lazyMode,
+  loadMode,
+  mapped,
   nameFor,
   type Run,
   runArgs,
@@ -96,4 +99,13 @@ test("runs: guessing ahead (MTP) is on by itself when the model and build can, a
   expect(args({ extraArgs: "--spec-type ngram-simple" }, { mtp: true }).match(/--spec-type/g)).toHaveLength(
     1,
   );
+});
+
+test("runs: the load mode, the form's or typed (the last said); a file not mapped has no table read from the disk", () => {
+  expect([loadMode(run()), mapped(run()), lazyMode(run())]).toEqual(["auto", true, "auto"]);
+  const none = run({ options: { loadMode: "none", lazy: "on" } });
+  expect([loadMode(none), mapped(none), lazyMode(none)]).toEqual(["none", false, "off"]);
+  expect(loadMode(run({ options: { loadMode: "none" }, extraArgs: "-lm mmap" }))).toBe("mmap");
+  expect(mapped(run({ extraArgs: "--no-mmap" }))).toBe(false);
+  expect(mapped(run({ options: { loadMode: "mmap+mlock" } }))).toBe(true);
 });

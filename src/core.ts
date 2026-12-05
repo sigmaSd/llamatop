@@ -14,7 +14,7 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { Awake } from "./awake.ts";
 import * as llamacpp from "./llamacpp.ts";
@@ -39,6 +39,7 @@ import {
   cleanOptions,
   commandLine,
   lazyMode,
+  mapped,
   nameFor,
   type Run,
   splitArgs,
@@ -441,6 +442,9 @@ export class Core {
         ctx: m.contextLength
           ? Math.min(this.settings.defaultContext, m.contextLength)
           : this.settings.defaultContext,
+        // one request at a time: with llama.cpp's auto (4 slots), pi's and opencode's side requests (a title) run
+        // beside the answer and slow it
+        parallel: 1,
       },
       extraArgs: "",
       env: {},
@@ -793,6 +797,8 @@ export class Core {
         allowScript: this.awake.allowScript(),
       },
       configPaths: { pi: this.configPath("pi"), opencode: this.configPath("opencode") },
+      /** The computer's memory, in bytes. */
+      ram: totalmem(),
       clients: this.clients,
       commonFolders: commonFolders(),
       defaultBinary: this.binaryFor({ binary: "" } as Run),
@@ -816,6 +822,7 @@ export class Core {
           missing: !m,
           command: commandLine(run, this.binaryFor(run), this.can(run)),
           mtp: this.can(run).mtp === true,
+          mapped: mapped(run),
           guesses: this.guesses(run),
           // what llama.cpp uses for an option the run leaves empty, when the model's file says (else its own)
           defaults: m?.sampling ?? {},

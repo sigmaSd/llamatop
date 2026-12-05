@@ -1297,7 +1297,38 @@ function placementView(run: RunView, est: RunView["memory"]): Kid[] {
       : h("p", { style: "margin-top: 10px" }, "No graphics card: all of it in the computer's memory."),
     layers ? h("p", { class: "sub", style: "margin-top: 6px" }, layers.trim()) : null,
     ...hostView(fitLike, (est?.tokenTable ?? 0) / MiB, (est?.disk ?? 0) / MiB),
+    loadNote(run, fitLike, (est?.tokenTable ?? 0) / MiB, (est?.disk ?? 0) / MiB),
   ];
+}
+
+/**
+ * A model mapped from its file with a real part of it in the computer's memory (beyond the token tables): when
+ * memory runs short the system drops pages of it and reads them again from the disk, and every word waits with
+ * the card idle (a stall of minutes, Qwen4 with opencode). Load mode none holds it instead: offered when that,
+ * the tables read from the disk included (none can't read them from it), leaves 8 GB of the computer's memory.
+ */
+function loadNote(run: RunView, f: Fit, tokenTable: number, disk: number): Kid {
+  if (!run.mapped || !f.devices.length) return null;
+  const off = f.host.model;
+  const real = tokenTable > 0 ? off - tokenTable : off;
+  if (real < 1024) return null;
+  const need = off + f.host.context + f.host.compute;
+  const ram = state!.ram / 2 ** 20;
+  if (need + 8192 > ram) return null;
+  return h(
+    "div",
+    { class: "note row" },
+    h(
+      "span",
+      { class: "grow" },
+      `The model is mapped from its file (Load the model: auto): the system can drop the ${mib(real)} of it kept in the computer's memory when memory runs short, then read it again from the disk while the card waits. With none it's held: ${mib(need)} of the computer's ${mib(ram)}${disk > 0 ? `, the ${mib(Math.min(disk, off))} table included, since it can't be read from the disk then` : ""}.`,
+    ),
+    h(
+      "button",
+      { class: "small", onclick: () => update(run, { options: { ...run.options, loadMode: "none" } }) },
+      "Use none",
+    ),
+  );
 }
 
 /**
@@ -1511,6 +1542,7 @@ function memoryView(run: RunView) {
         ? null
         : h("p", { style: "margin-top: 10px" }, "No graphics card: all of it in the computer's memory."),
       ...hostView(f, (est?.tokenTable ?? 0) / MiB, (est?.disk ?? 0) / MiB),
+      loadNote(run, f, (est?.tokenTable ?? 0) / MiB, (est?.disk ?? 0) / MiB),
       fitNote(run, f, (est?.mtp ?? 0) / MiB),
       a.self
         ? h(

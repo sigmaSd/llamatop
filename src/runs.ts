@@ -117,7 +117,7 @@ export const OPTIONS: Option[] = [
     key: "lazy",
     flag: "--lazy-mode",
     label: "Read big tables from disk",
-    help: "A table read a row per word (Qwen4's 11.5 GB n-gram table) stays on the disk, read as needed, instead of in memory. Auto: tables over 4 GiB",
+    help: "A table read a row per word (Qwen4's 11.5 GB n-gram table) stays on the disk, read as needed, instead of in memory. Auto: tables over 4 GiB. Only from a mapped file (Load the model: auto or mmap)",
     kind: "choice",
     choices: ["auto", "on", "off"],
     placeholder: "auto",
@@ -154,6 +154,16 @@ export const OPTIONS: Option[] = [
     label: "Lock in RAM",
     help: "Never swap the model out",
     kind: "switch",
+    group: "Memory",
+  },
+  {
+    key: "loadMode",
+    flag: "--load-mode",
+    label: "Load the model",
+    help: "auto: mapped from its file, which the system may drop when memory runs short and read again from the disk as needed (the card waits). none: read into the computer's memory once and kept there, big tables included (they can't be read from the disk then)",
+    kind: "choice",
+    choices: ["auto", "none", "mmap", "mlock", "mmap+mlock"],
+    placeholder: "auto",
     group: "Memory",
   },
   {
@@ -431,8 +441,27 @@ export function runArgs(run: Run, can: Can = {}): string[] {
   return args;
 }
 
-/** The run's --lazy-mode (the form's, or typed in extra args, the last one said): auto when none. */
+/** The run's --load-mode (the form's, or typed in extra args, the last one said; --no-mmap is none): auto when none. */
+export function loadMode(run: Run): string {
+  const args = runArgs(run);
+  let mode = "auto";
+  for (let i = 0; i < args.length; i++) {
+    if ((args[i] === "--load-mode" || args[i] === "-lm") && i + 1 < args.length) mode = args[i + 1];
+    else if (args[i] === "--no-mmap") mode = "none";
+    else if (args[i] === "--mmap") mode = "mmap";
+  }
+  return mode;
+}
+
+/** Whether the model file is mapped (llama.cpp's auto, mmap, mmap+mlock): the system may drop and re-read it. */
+export function mapped(run: Run): boolean {
+  return !["none", "mlock"].includes(loadMode(run));
+}
+
+/** The run's --lazy-mode (the form's, or typed in extra args, the last one said): auto when none. Off when the file
+ * isn't mapped: llama.cpp reads a table from the disk only from a mapped file. */
 export function lazyMode(run: Run): string {
+  if (!mapped(run)) return "off";
   const args = runArgs(run);
   let mode = "auto";
   for (let i = 0; i < args.length - 1; i++)

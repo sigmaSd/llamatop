@@ -209,6 +209,7 @@ test("runs: a new run gets the default context (32K), or its model's own when th
   const { core, alpha, dir } = await setup("default-context");
   try {
     expect(alpha.options.ctx).toBe(8192); // the fake models were trained on 8192
+    expect(alpha.options.parallel).toBe(1); // one request at a time, not llama.cpp's four
     fakeModel(join(dir, "models", "Long-Q4_K_M.gguf"), { "llama.context_length": 262144 });
     await core.scan();
     const long = core.createRun(core.models.find((m) => m.file.startsWith("Long"))!.path);
