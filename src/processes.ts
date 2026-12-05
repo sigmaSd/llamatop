@@ -23,6 +23,8 @@ export interface Placement {
   model: Record<string, number>;
   context: Record<string, number>;
   compute: Record<string, number>;
+  /** The expert cache on each card (--moe-cache-mib): the experts most used of those kept in the computer's memory. */
+  cache: Record<string, number>;
   vision: number;
 }
 
@@ -31,6 +33,7 @@ export const emptyPlacement = (): Placement => ({
   model: {},
   context: {},
   compute: {},
+  cache: {},
   vision: 0,
 });
 
@@ -431,6 +434,12 @@ export function readLogLine(line: string, info: Pick<Running, "last" | "warnings
           ? info.placement.compute
           : info.placement.context;
     into[where] = (into[where] ?? 0) + Number(mib);
+    return true;
+  }
+  // "llama_moe_cache:      ROCm0 MoE cache size =  4096.00 MiB for 10956.25 MiB of host experts, …"
+  const cache = /\s(\S+) MoE cache size =\s*([\d.]+) MiB/.exec(line);
+  if (cache) {
+    info.placement.cache[cache[1]] = (info.placement.cache[cache[1]] ?? 0) + Number(cache[2]);
     return true;
   }
   const vision = /: model size:\s+([\d.]+) MiB/.exec(line); // the vision model (mtmd); llama's own says GiB

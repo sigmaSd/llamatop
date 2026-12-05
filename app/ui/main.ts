@@ -1156,9 +1156,12 @@ function askFit(run: RunView, key: string) {
  * part of it stays off the cards (every word then waits on the processor for that part), else one line. A few
  * hundred MB in the computer's memory is normal: llama.cpp keeps the token table there. `tokenTable` (MiB): all the
  * token tables; `disk` (MiB): the part of them read from the disk as needed (src/models.ts Estimate), which
- * llama.cpp counts with the computer's memory but which isn't held there.
+ * llama.cpp counts with the computer's memory but which isn't held there. `cache` (MiB): the expert cache on the
+ * cards (--moe-cache-mib). A mixture of experts whose experts stay there (layers with experts in the computer's
+ * memory, or an expert cache) is said as such: each word uses only a few experts, so that part costs far less speed
+ * than its share says (Qwen4 35B-A3B: 36% of it there, 48 tokens a second on a 16 GB card).
  */
-function hostView(f: Fit, tokenTable: number, disk: number): Kid[] {
+function hostView(f: Fit, tokenTable: number, disk: number, cache = 0): Kid[] {
   const onCards = f.devices.reduce((n, d) => n + d.model, 0);
   const off = f.host.model;
   const whole = onCards + off;
@@ -1207,6 +1210,7 @@ function hostView(f: Fit, tokenTable: number, disk: number): Kid[] {
   const pct = (real / whole) * 100;
   const share = pct < 1 ? "under 1%" : `${Math.round(pct)}%`;
   const beside = tokenTable > 0 && off > real ? `, besides ${tables(off - real)}` : "";
+  const experts = cache > 0 || !!f.layers?.partial;
   return [
     h(
       "p",
@@ -1226,11 +1230,17 @@ function hostView(f: Fit, tokenTable: number, disk: number): Kid[] {
       ],
       whole,
     ),
-    h(
-      "p",
-      { class: "note warn" },
-      `${mib(real)} of the model (${share}) stays in the computer's memory${beside}: every word waits on the processor for that part, so it writes ${pct >= 5 ? "much " : ""}slower than on the card alone.${layers} Computer's memory also holds ${rest}.`,
-    ),
+    experts
+      ? h(
+          "p",
+          { class: "note" },
+          `${mib(real)} of the model (${share}) stays in the computer's memory${beside}: its experts. Each word uses only a few of them, so the processor's part of every word is small${cache > 0 ? `, and the expert cache keeps the most used ones on the card (${mib(cache)})` : ""}: it writes slower than on the card alone, but far less than this share says.${layers} Computer's memory also holds ${rest}.`,
+        )
+      : h(
+          "p",
+          { class: "note warn" },
+          `${mib(real)} of the model (${share}) stays in the computer's memory${beside}: every word waits on the processor for that part, so it writes ${pct >= 5 ? "much " : ""}slower than on the card alone.${layers} Computer's memory also holds ${rest}.`,
+        ),
   ];
 }
 
@@ -1265,8 +1275,10 @@ function placementView(run: RunView, est: RunView["memory"]): Kid[] {
     model: p.model[name] ?? 0,
     context: p.context[name] ?? 0,
     compute: p.compute[name] ?? 0,
+    cache: p.cache?.[name] ?? 0, // (none from an older llamatop's reading of the log)
     vision: i === 0 && run.mmproj ? p.vision : 0, // on the first card unless --no-mmproj-offload
   }));
+  const cache = devices.reduce((n, d) => n + d.cache, 0);
   const fitLike = {
     devices,
     host: { model: hostSum(p.model), context: hostSum(p.context), compute: hostSum(p.compute) },
@@ -1280,6 +1292,7 @@ function placementView(run: RunView, est: RunView["memory"]): Kid[] {
         ["context", "context", d.context],
         ["scratch", "compute", d.compute],
         ["vision", "vision", d.vision],
+        ["cache", "expert cache", d.cache],
       ];
       const used = parts.reduce((n, [, , x]) => n + x, 0);
       return [
@@ -1296,7 +1309,7 @@ function placementView(run: RunView, est: RunView["memory"]): Kid[] {
       ? null
       : h("p", { style: "margin-top: 10px" }, "No graphics card: all of it in the computer's memory."),
     layers ? h("p", { class: "sub", style: "margin-top: 6px" }, layers.trim()) : null,
-    ...hostView(fitLike, (est?.tokenTable ?? 0) / MiB, (est?.disk ?? 0) / MiB),
+    ...hostView(fitLike, (est?.tokenTable ?? 0) / MiB, (est?.disk ?? 0) / MiB, cache),
     loadNote(run, fitLike, (est?.tokenTable ?? 0) / MiB, (est?.disk ?? 0) / MiB),
   ];
 }
@@ -1515,15 +1528,22 @@ function memoryView(run: RunView) {
   else if (!a.fit) layout = h("p", { class: "sub" }, `${a.why}: only the estimate above.`);
   else {
     const f = a.fit;
+    // the expert cache asked for (--moe-cache-mib): llama-fit-params counts it in the first card's context when
+    // experts stay in the computer's memory (Qwen4 35B-A3B: 4.5 GB of "context" for 4 GB of cache), so it's shown
+    // apart from it there; less than that (a smaller cache, as small as the experts it would hold): left in it
+    const asked = Number(run.options.moeCache) || 0;
+    const cacheOf = (i: number, d: { context: number }) =>
+      i === 0 && asked > 0 && d.context > asked ? asked : 0;
     layout = h(
       "div",
       null,
       ...f.devices.flatMap((d, i) => {
         const parts: [string, string, number][] = [
           ["model", "model", d.model],
-          ["context", "context", d.context],
+          ["context", "context", d.context - cacheOf(i, d)],
           ["scratch", "compute", d.compute],
           ["vision", "vision", f.vision],
+          ["cache", "expert cache", cacheOf(i, d)],
           // llama-fit-params doesn't take --spec-type: MTP's part is llamatop's estimate, on the first card
           ["mtp", "MTP (estimate)", i === 0 ? (est?.mtp ?? 0) / MiB : 0],
         ];
@@ -1541,7 +1561,12 @@ function memoryView(run: RunView) {
       f.devices.length
         ? null
         : h("p", { style: "margin-top: 10px" }, "No graphics card: all of it in the computer's memory."),
-      ...hostView(f, (est?.tokenTable ?? 0) / MiB, (est?.disk ?? 0) / MiB),
+      ...hostView(
+        f,
+        (est?.tokenTable ?? 0) / MiB,
+        (est?.disk ?? 0) / MiB,
+        f.devices[0] ? cacheOf(0, f.devices[0]) : 0,
+      ),
       loadNote(run, f, (est?.tokenTable ?? 0) / MiB, (est?.disk ?? 0) / MiB),
       fitNote(run, f, (est?.mtp ?? 0) / MiB),
       a.self

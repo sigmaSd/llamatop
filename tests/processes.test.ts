@@ -66,9 +66,25 @@ alloc_compute_meta:    Vulkan1 compute buffer size =   12.50 MiB`;
     model: { CPU_Mapped: 772.43, Vulkan1: 2328.39 },
     context: { CPU: 16, Vulkan1: 155.97 },
     compute: { Vulkan1: 107.17, Vulkan_Host: 30.13 },
+    cache: {},
     vision: 876,
   });
   // a new load (--fit's trial, or a restart) starts afresh
   readLogLine("load_tensors: loading model tensors, this can take a while...", info);
   expect(info.placement.model).toEqual({});
+});
+
+test("log: a mixture of experts' expert cache on the card (--moe-cache-mib, Qwen4 35B-A3B on ROCm), apart from its context", () => {
+  const info = fresh();
+  const log = `load_tensors: loading model tensors, this can take a while... (load_mode = none)
+load_tensors:        ROCm0 model buffer size =  8294.21 MiB
+llama_kv_cache:        ROCm0 KV buffer size =   573.75 MiB
+llama_moe_cache:      ROCm0 MoE cache size =  4096.00 MiB for 10956.25 MiB of host experts, 0% of the misses on the CPU
+sched_reserve:      ROCm0 compute buffer size =  2355.02 MiB`;
+  for (const line of log.split("\n")) readLogLine(`0.01.000.000 I ${line}`, info);
+  expect(info.placement.cache).toEqual({ ROCm0: 4096 });
+  expect(info.placement.context).toEqual({ ROCm0: 573.75 });
+  // a new load starts afresh
+  readLogLine("load_tensors: loading model tensors, this can take a while...", info);
+  expect(info.placement.cache).toEqual({});
 });
