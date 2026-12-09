@@ -277,3 +277,58 @@ test("runs: dragged into another order, kept in it; an order that isn't of the s
     await core.stop();
   }
 });
+
+// 127.0.0.2 stands in for the tailnet's address: another address of this computer, which Linux answers on
+// (macOS and Windows don't, without setting it up)
+test.skipIf(process.platform !== "linux")(
+  "gateway: on the tailnet, requests to its address or name only, and always with a key",
+  async () => {
+    const { startGateway } = await import("../src/gateway.ts");
+    let key = "gw-key";
+    const runs = {
+      list: () => [{ name: "Alpha", ready: false, context: 0 }],
+      ensure: () => Promise.reject(new Error("not here")),
+      only: () => null,
+      used: () => {},
+      unload: () => Promise.resolve(),
+    };
+    const gw = await startGateway(runs, {
+      port: 0,
+      key: () => key,
+      tailnet: { addresses: ["127.0.0.2"], hosts: ["127.0.0.2", "pc.tail1234.ts.net", "pc"] },
+    });
+    // node's fetch won't set Host: http.request does
+    const { request } = await import("node:http");
+    const get = (at: string, host: string, auth = "Bearer gw-key") =>
+      new Promise<number>((resolve, reject) => {
+        const r = request(
+          {
+            host: at,
+            port: gw.port,
+            path: "/v1/models",
+            headers: { host: `${host}:${gw.port}`, authorization: auth },
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        r.on("error", reject);
+        r.end();
+      });
+    try {
+      expect(await get("127.0.0.2", "127.0.0.2")).toBe(200);
+      expect(await get("127.0.0.2", "pc.tail1234.ts.net")).toBe(200);
+      expect(await get("127.0.0.2", "PC")).toBe(200);
+      expect(await get("127.0.0.1", "127.0.0.1")).toBe(200);
+      expect(await get("127.0.0.2", "evil.example")).toBe(403);
+      expect(await get("127.0.0.2", "127.0.0.2", "Bearer wrong")).toBe(401);
+      // no key set: this computer still gets in, the tailnet doesn't
+      key = "";
+      expect(await get("127.0.0.1", "127.0.0.1", "")).toBe(200);
+      expect(await get("127.0.0.2", "127.0.0.2", "")).toBe(401);
+    } finally {
+      await gw.close();
+    }
+  },
+);

@@ -30,6 +30,7 @@ import {
 } from "./clients.ts";
 import { type Fit, Fitter, withBlocks } from "./fit.ts";
 import { type Gateway, GatewayError, startGateway } from "./gateway.ts";
+import { findTailnet, type Tailnet, tailnetAddresses } from "./tailnet.ts";
 import { commonFolders, memoryEstimate, type ModelFile, ModelFinder } from "./models.ts";
 import { launchKey, noTotals, Processes, rate, type Running, type Totals } from "./processes.ts";
 import {
@@ -62,6 +63,8 @@ export interface Settings {
   defaultBinary: string;
   gatewayPort: number;
   gatewayKey: string;
+  /** The gateway also on this computer's tailnet addresses (Tailscale), for the user's other devices. */
+  tailnet: boolean;
   /** The provider llamatop owns in pi's and opencode's configs. */
   providerId: string;
   /** Where those configs are; "": the usual place. */
@@ -85,6 +88,7 @@ const defaults = (): Settings => ({
   defaultBinary: "",
   gatewayPort: 9931,
   gatewayKey: randomUUID().replaceAll("-", ""),
+  tailnet: false,
   providerId: "llamatop",
   configPaths: { pi: "", opencode: "" },
   theme: "auto",
@@ -146,6 +150,9 @@ export class Core {
   scanning = false;
   gateway: Gateway | null = null;
   gatewayError = "";
+  /** Where the gateway is on the tailnet, when it's let in and Tailscale is up. */
+  tailnet: Tailnet | null = null;
+  #tailnetTimer: ReturnType<typeof setInterval> | undefined;
   readonly processes: Processes;
   readonly awake: Awake;
   readonly #finder = new ModelFinder();
@@ -295,6 +302,7 @@ export class Core {
     await this.processes.stopAll();
     this.#cardsWanted = false;
     this.awake.hold(false);
+    clearInterval(this.#tailnetTimer);
     await this.gateway?.close();
     this.gateway = null;
   }
@@ -362,45 +370,73 @@ export class Core {
   async startGateway() {
     await this.gateway?.close();
     this.gateway = null;
+    clearInterval(this.#tailnetTimer);
+    this.tailnet = this.settings.tailnet ? await findTailnet() : null;
+    if (this.settings.tailnet) {
+      // Tailscale coming up, going down or changing address: listen where it is now (checked twice a minute,
+      // and only the interfaces: no command run)
+      const at = this.tailnet?.addresses.join() ?? "";
+      this.#tailnetTimer = setInterval(() => {
+        if (tailnetAddresses().join() !== at) void this.startGateway();
+      }, 30_000);
+      this.#tailnetTimer.unref?.();
+    }
+    const runs = {
+      list: () =>
+        this.runs.map((r) => ({
+          name: r.name,
+          ready: this.processes.get(r.id)?.phase === "ready",
+          context: Number(r.options.ctx) || this.model(r.model)?.contextLength || 0,
+        })),
+      ensure: (name: string) => this.ensure(name),
+      only: () => {
+        const live = this.processes.live().filter((p) => p.phase === "ready");
+        return live.length === 1 ? live[0] : null;
+      },
+      used: (name: string) => {
+        this.#lastUsed.set(name, Date.now());
+        this.changed();
+      },
+      unload: async (name: string) => {
+        const run = this.runs.find((r) => r.name === name);
+        if (!run) throw new GatewayError(404, `llamatop has no run named "${name}"`);
+        await this.processes.stop(run.id);
+      },
+    };
+    const open = (tailnet?: Tailnet) =>
+      startGateway(runs, { port: this.settings.gatewayPort, key: () => this.settings.gatewayKey, tailnet });
+    this.gatewayError = "";
     try {
-      this.gateway = await startGateway(
-        {
-          list: () =>
-            this.runs.map((r) => ({
-              name: r.name,
-              ready: this.processes.get(r.id)?.phase === "ready",
-              context: Number(r.options.ctx) || this.model(r.model)?.contextLength || 0,
-            })),
-          ensure: (name) => this.ensure(name),
-          only: () => {
-            const live = this.processes.live().filter((p) => p.phase === "ready");
-            return live.length === 1 ? live[0] : null;
-          },
-          used: (name) => {
-            this.#lastUsed.set(name, Date.now());
-            this.changed();
-          },
-          unload: async (name) => {
-            const run = this.runs.find((r) => r.name === name);
-            if (!run) throw new GatewayError(404, `llamatop has no run named "${name}"`);
-            await this.processes.stop(run.id);
-          },
-        },
-        { port: this.settings.gatewayPort, key: () => this.settings.gatewayKey },
-      );
-      this.gatewayError = "";
+      this.gateway = await open(this.tailnet?.addresses.length ? this.tailnet : undefined);
     } catch (e) {
-      const err = e as NodeJS.ErrnoException;
-      this.gatewayError =
-        err.code === "EADDRINUSE"
-          ? `Port ${this.settings.gatewayPort} is taken (another llama-server?): stop it, or pick another port`
-          : err.message;
+      let err = e as NodeJS.ErrnoException;
+      if (this.tailnet?.addresses.length) {
+        // the tailnet's address went away between finding it and listening: this computer only, said so
+        this.tailnet = null;
+        try {
+          this.gateway = await open();
+          this.gatewayError = `Not on your tailnet (${err.message}): on this computer only`;
+        } catch (e2) {
+          err = e2 as NodeJS.ErrnoException;
+        }
+      }
+      if (!this.gateway)
+        this.gatewayError =
+          err.code === "EADDRINUSE"
+            ? `Port ${this.settings.gatewayPort} is taken (another llama-server?): stop it, or pick another port`
+            : err.message;
     }
     this.changed();
   }
 
   gatewayUrl() {
     return `http://127.0.0.1:${this.gateway?.port ?? this.settings.gatewayPort}/v1`;
+  }
+
+  /** The gateway's address for the user's other devices; "" when the tailnet isn't let in or isn't up. */
+  tailnetUrl() {
+    if (!this.gateway || !this.tailnet?.name) return "";
+    return `http://${this.tailnet.name}:${this.gateway.port}/v1`;
   }
 
   /** The server for the run a client names: started first if it's marked "start on request". */
@@ -809,6 +845,10 @@ export class Core {
       if (!/^[\w.-]+$/.test(id)) throw new UserError("A provider id is letters, digits, . _ and -");
       s.providerId = id;
     }
+    if ("tailnet" in patch) {
+      gateway ||= (patch.tailnet === true) !== s.tailnet;
+      s.tailnet = patch.tailnet === true;
+    }
     if ("defaultBinary" in patch) s.defaultBinary = str(patch.defaultBinary);
     if ("keepCardsAwake" in patch) {
       s.keepCardsAwake = patch.keepCardsAwake === true;
@@ -877,6 +917,7 @@ export class Core {
         up: !!this.gateway,
         error: this.gatewayError,
         key: this.settings.gatewayKey,
+        tailnet: this.settings.tailnet ? { url: this.tailnetUrl() } : null,
       },
       settings: this.settings,
       cards: {

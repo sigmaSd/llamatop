@@ -7,7 +7,9 @@
 //
 // Who may use it: requests addressed to 127.0.0.1 / localhost on its port only (no DNS rebinding from a web
 // page), carrying the gateway's key (Authorization: Bearer, written into pi's and opencode's configs). No
-// CORS headers: a web page can't read its answers either.
+// CORS headers: a web page can't read its answers either. When the user lets their tailnet in (src/tailnet.ts),
+// the gateway also listens on this computer's tailnet addresses and takes requests addressed to them or to its
+// MagicDNS name; those always need the key, even when the user has none set.
 
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -93,15 +95,24 @@ export interface Gateway {
 
 export async function startGateway(
   runs: GatewayRuns,
-  opts: { port: number; key: () => string },
+  opts: {
+    port: number;
+    key: () => string;
+    /** The tailnet's addresses to listen on too, and the names requests to them may carry. */
+    tailnet?: { addresses: string[]; hosts: string[] };
+  },
 ): Promise<Gateway> {
   let port = opts.port;
+  const hosts = [...HOSTS, ...(opts.tailnet?.hosts ?? [])].map((h) => h.toLowerCase());
+  const loopback = (req: IncomingMessage) =>
+    ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.localAddress ?? "");
 
   async function answer(req: IncomingMessage, res: ServerResponse) {
-    const host = req.headers.host ?? "";
-    if (!HOSTS.some((h) => host === `${h}:${port}`)) return error(res, 403, "refused (address)");
+    const host = (req.headers.host ?? "").toLowerCase();
+    if (!hosts.some((h) => host === `${h}:${port}`)) return error(res, 403, "refused (address)");
     if (req.headers.origin) return error(res, 403, "refused (web pages may not use llamatop)");
     const key = opts.key();
+    if (!key && !loopback(req)) return error(res, 401, "set an API key to use llamatop from another device");
     if (key && !same(sentKey(req), key))
       return error(res, 401, "wrong or missing API key (see llamatop's Settings)");
 
@@ -182,24 +193,37 @@ export async function startGateway(
     stream.pipe(res);
   }
 
-  const server: Server = createServer((req, res) => {
-    answer(req, res).catch((e: Error) => {
-      if (e.name === "AbortError") return res.destroy();
-      error(res, e instanceof GatewayError ? e.status : 502, e.message);
+  const serve = () =>
+    createServer((req, res) => {
+      answer(req, res).catch((e: Error) => {
+        if (e.name === "AbortError") return res.destroy();
+        error(res, e instanceof GatewayError ? e.status : 502, e.message);
+      });
     });
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(opts.port, "127.0.0.1", () => resolve());
-  });
-  const a = server.address();
+  const listen = (server: Server, at: string, p: number) =>
+    new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(p, at, () => resolve());
+    });
+  const close = (server: Server) =>
+    new Promise<void>((r) => {
+      server.close(() => r());
+      server.closeAllConnections();
+    });
+  const servers: Server[] = [serve()];
+  await listen(servers[0], "127.0.0.1", opts.port);
+  const a = servers[0].address();
   port = typeof a === "object" && a ? a.port : opts.port;
-  return {
-    port,
-    close: () =>
-      new Promise((r) => {
-        server.close(() => r());
-        server.closeAllConnections();
-      }),
-  };
+  // the tailnet's addresses on the same port: a phone uses the address pi and opencode use, by another name
+  try {
+    for (const at of opts.tailnet?.addresses ?? []) {
+      const s = serve();
+      await listen(s, at, port);
+      servers.push(s);
+    }
+  } catch (e) {
+    await Promise.all(servers.map(close));
+    throw e;
+  }
+  return { port, close: async () => void (await Promise.all(servers.map(close))) };
 }

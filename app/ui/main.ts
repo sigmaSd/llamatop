@@ -1865,6 +1865,37 @@ function settingsView() {
           ),
         ),
       ),
+      sw(
+        "Reachable from your tailnet",
+        "Your other devices on Tailscale (a phone, a laptop) can use the runs at the address below, with the API key. Only your own devices are on a tailnet, and Tailscale encrypts what goes between them.",
+        s.settings.tailnet,
+        "tailnet",
+        (v) => act(() => post("settings", { tailnet: v })),
+      ),
+      gw.tailnet
+        ? gw.tailnet.url
+          ? h(
+              "div",
+              { class: "field" },
+              h("span", null, "Address on your tailnet"),
+              h(
+                "div",
+                { class: "row" },
+                h("code", { class: "mono grow selectable" }, gw.tailnet.url),
+                h("button", { class: "small", onclick: () => copy(gw.tailnet!.url) }, icon("copy")),
+              ),
+              h(
+                "small",
+                null,
+                "In the app on the other device: an OpenAI-compatible provider with this address and the API key.",
+              ),
+            )
+          : h(
+              "p",
+              { class: "note warn" },
+              "Tailscale isn't up on this computer: start it, and the address shows here.",
+            )
+        : null,
     ),
 
     h("h2", null, "pi and opencode"),

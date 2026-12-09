@@ -26,7 +26,9 @@ are made too, but **untested**: [tell us how they do](https://github.com/sigmaSd
   change to make it fit.
 - **One address for every run**: a gateway on `127.0.0.1:9931/v1` (OpenAI-compatible) hands each request to the
   run named in its `model`, starting it first if it's set to start on request, and `POST /models/unload {"model": …}` stops one. An
-  *exclusive* run stops the others, for models that don't fit together.
+  *exclusive* run stops the others, for models that don't fit together. Turn on **Reachable from your
+  tailnet** (Settings → Gateway) and your other devices on [Tailscale](https://tailscale.com), a phone or a
+  laptop, can use it too, at this computer's tailnet name and with the gateway's key.
 - **pi and opencode**: turn a run on for either and it's in its config at once, kept up to date as you change
   the run. llamatop writes only its own `llamatop` provider into `~/.pi/agent/models.json` or
   `~/.config/opencode/opencode.json`; the rest of the file stays as it was, and the file from before llamatop
