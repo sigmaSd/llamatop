@@ -12,6 +12,7 @@ import type { Core } from "../../src/core.ts";
 import type { Fit } from "../../src/fit.ts";
 import { CACHE_RAM_FLOOR, CACHE_RAM_HEADROOM, CACHE_RAM_MAX, OPTIONS, type Option } from "../../src/runs.ts";
 import { isHostBuffer } from "../../src/processes.ts";
+import { encode } from "uqr";
 
 type State = ReturnType<Core["state"]>;
 type RunView = State["runs"][number];
@@ -1887,8 +1888,29 @@ function settingsView() {
               h(
                 "small",
                 null,
-                "In the app on the other device: an OpenAI-compatible provider with this address and the API key.",
+                "In the app on the other device: an OpenAI-compatible provider with this address and the API key. Scan the codes with its camera to copy them.",
               ),
+              qrShown
+                ? h(
+                    "div",
+                    {
+                      class: "row",
+                      style: "gap: 24px; margin-top: 10px; align-items: start; flex-wrap: wrap",
+                    },
+                    qr(gw.tailnet.url, "Address"),
+                    qr(gw.key, "API key"),
+                    h("button", { class: "small", onclick: () => ((qrShown = false), renderMain()) }, "Hide"),
+                  )
+                : h(
+                    "button",
+                    {
+                      class: "small",
+                      "data-f": "tailnet-qr",
+                      style: "margin-top: 8px; justify-self: start",
+                      onclick: () => ((qrShown = true), renderMain()),
+                    },
+                    "Show QR codes",
+                  ),
             )
           : h(
               "p",
@@ -1995,6 +2017,31 @@ function settingsView() {
 
 /** "Allow…" was clicked: the script it runs is shown, waiting for "Run it". */
 let allowShown = false;
+
+/** Settings → Gateway: the QR codes for another device are shown (they carry the key). */
+let qrShown = false;
+
+/** A QR code of `text`, dark on white whatever the theme (a camera needs the contrast), with its quiet zone. */
+function qr(text: string, label: string) {
+  const { data, size } = encode(text, { ecc: "M", border: 4 });
+  const scale = Math.max(3, Math.floor(200 / size));
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size * scale;
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", label);
+  canvas.style.borderRadius = "6px";
+  const g = canvas.getContext("2d")!;
+  g.fillStyle = "#fff";
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  g.fillStyle = "#000";
+  data.forEach((row, y) => row.forEach((dark, x) => dark && g.fillRect(x * scale, y * scale, scale, scale)));
+  return h(
+    "figure",
+    { class: "qr", style: "margin: 0; display: grid; gap: 6px; justify-items: center" },
+    canvas,
+    h("figcaption", { class: "sub" }, label),
+  );
+}
 
 /** Settings → Graphics cards: kept awake while a model runs (src/awake.ts). */
 function cardsSettings() {
