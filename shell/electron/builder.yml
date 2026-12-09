@@ -1,6 +1,7 @@
 # Packaging llamatop (`vp run dist`, after `vp build` and `vp pack`): electron-builder, into dist/packages/.
 # The package holds Electron, the bundled main process (dist/app/), the built window (app/ui/dist/) and the
-# icon — no node_modules: everything is bundled. llama.cpp is not in it: llamatop runs the builds it finds.
+# icon — no node_modules: everything is bundled, but for speech to text's engine and its native packages
+# (dist/speech/: tools/speech-modules.ts). llama.cpp is not in it: llamatop runs the builds it finds.
 # Built for Linux, Windows and macOS by CI on a v* tag (.github/workflows/release.yml); only Linux has been
 # tried (the Windows and macOS packages are untested, and none is signed).
 
@@ -15,7 +16,18 @@ files:
   - app/icon.png
   - package.json
   - "!**/node_modules/**"
+  # speech to text's engine (acp-chat's speech-worker.mjs) and, in node_modules beside it, its native packages:
+  # the ones for the system and processor being built for (${platform} is darwin, linux or win32, as Node says;
+  # tools/speech-modules.ts). node_modules as a set of its own: inside another, the line above leaves it out.
+  - from: dist/speech/${platform}-${arch}
+    to: dist/speech
+  - from: dist/speech/${platform}-${arch}/node_modules
+    to: dist/speech/node_modules
 asar: true
+# native libraries, loaded by the system, and the engine's script, run by another process: on disk. Matched
+# against where files come from (dist/speech/<system>/), not where they go (dist/speech/)
+asarUnpack:
+  - dist/speech/**
 
 linux:
   target: [AppImage, deb, rpm]

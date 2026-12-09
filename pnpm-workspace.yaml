@@ -4,6 +4,8 @@
 #   runtime on first use).
 minimumReleaseAge: 4320
 allowBuilds:
+  # speech to text's FFI library (transcribe-cpp): its native part comes as a prebuilt per-platform package
+  koffi: false
   electron-winstaller: false # Windows Squirrel installers: not used (NSIS)
 
 # Vite+ bundles Vite and Vitest: packages asking for them get those same copies (vp toolchain lists them)
@@ -13,6 +15,16 @@ catalog:
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
   vite-plus: 1.8.0
 minimumReleaseAgeExclude:
+  - "@sigmasd/acp-chat" # our own: speech to text's engine (speech())
+  # transcribe-cpp 0.6.0 (2026-12-07) before its 3 days, for Cohere Transcribe 2 (as in hifz, whose check of
+  # 2026-12-08 found its API only adds to 0.5's): this version only, with its prebuilt packages; remove after
+  # 2026-12-10
+  - transcribe-cpp@0.6.0
+  - "@transcribe-cpp/darwin-x64-cpu@0.6.0"
+  - "@transcribe-cpp/darwin-arm64-metal@0.6.0"
+  - "@transcribe-cpp/linux-x64-cpu-vulkan@0.6.0"
+  - "@transcribe-cpp/win32-x64-cpu-vulkan@0.6.0"
+  - "@transcribe-cpp/linux-arm64-cpu-vulkan@0.6.0"
   - vite-plus
   - "@voidzero-dev/*"
   - oxlint

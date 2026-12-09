@@ -1920,6 +1920,8 @@ function settingsView() {
         : null,
     ),
 
+    speechSettings(),
+
     h("h2", null, "pi and opencode"),
     h(
       "div",
@@ -2011,6 +2013,83 @@ function settingsView() {
       "p",
       { class: "sub" },
       `llamatop ${s.version}. Runs llama.cpp's llama-server; downloads nothing but llama.cpp itself, when you have none.`,
+    ),
+  );
+}
+
+/** Settings → Speech to text: the speech model the gateway's /v1/audio/transcriptions runs (src/speech.ts). */
+function speechSettings() {
+  const s = state!;
+  const found = s.models.filter((m) => m.kind === "speech");
+  const chosen = s.speech;
+  const want = s.settings.speechModel;
+  return h(
+    "div",
+    null,
+    h("h2", null, "Speech to text"),
+    h(
+      "div",
+      { class: "card" },
+      found.length
+        ? h(
+            "div",
+            { class: "grid two" },
+            h(
+              "label",
+              { class: "field" },
+              h("span", null, "Model"),
+              h(
+                "select",
+                {
+                  "data-f": "speech-model",
+                  onchange: (e: Event) =>
+                    act(() => post("settings", { speechModel: (e.target as HTMLSelectElement).value })),
+                },
+                h("option", { value: "", selected: want === "" }, `The first found (${found[0].title})`),
+                ...found.map((m) =>
+                  h("option", { value: m.path, selected: want === m.path }, `${m.title} · ${m.quant}`),
+                ),
+                h("option", { value: "off", selected: want === "off" }, "Off"),
+              ),
+              h(
+                "small",
+                null,
+                "Runs on the processor, so the graphics cards stay the runs'. Loaded on the first request, unloaded after 10 idle minutes. Needs ffmpeg.",
+              ),
+            ),
+            h(
+              "label",
+              { class: "field" },
+              h("span", null, "Language when the app names none"),
+              h("input", {
+                type: "text",
+                "data-f": "speech-language",
+                placeholder: chosen?.detects ? "the model tells" : (chosen?.languages[0] ?? "en"),
+                value: s.settings.speechLanguage,
+                onchange: (e: Event) =>
+                  act(() => post("settings", { speechLanguage: (e.target as HTMLInputElement).value })),
+              }),
+              h(
+                "small",
+                null,
+                chosen
+                  ? `${chosen.title} knows ${chosen.languages.join(", ") || "its languages"}${chosen.detects ? ", and tells which one it hears" : ""}.`
+                  : "",
+              ),
+            ),
+          )
+        : h(
+            "p",
+            { class: "sub", style: "margin: 0" },
+            "No speech model found: put a transcribe.cpp model (a GGUF from huggingface.co/handy-computer, such as Cohere Transcribe) in one of the model folders.",
+          ),
+      chosen
+        ? h(
+            "p",
+            { class: "sub", style: "margin-bottom: 0" },
+            `Apps send recordings to the gateway's /v1/audio/transcriptions (OpenAI's), as model "${chosen.name}", with the API key.`,
+          )
+        : null,
     ),
   );
 }

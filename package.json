@@ -10,16 +10,18 @@
   "type": "module",
   "main": "dist/app/electron.mjs",
   "scripts": {
-    "dev": "vp build && vp pack && electron . --dev",
+    "dev": "vp build && vp pack && node tools/speech-modules.ts && electron . --dev",
     "start": "electron .",
     "browser": "vp build && node tools/dev.ts",
-    "dist": "vp build && vp pack && electron-builder --config shell/electron/builder.yml",
-    "appimage": "vp build && vp pack && electron-builder --config shell/electron/builder.yml --linux AppImage",
+    "dist": "vp build && vp pack && node tools/speech-modules.ts && electron-builder --config shell/electron/builder.yml",
+    "appimage": "vp build && vp pack && node tools/speech-modules.ts && electron-builder --config shell/electron/builder.yml --linux AppImage",
     "install-app": "vp run appimage && node tools/install.ts",
     "install-dev": "node tools/install-dev.ts"
   },
   "dependencies": {
-    "jsonc-parser": "^3.3.1"
+    "@sigmasd/acp-chat": "^0.5.1",
+    "jsonc-parser": "^3.3.1",
+    "transcribe-cpp": "^0.6.0"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",

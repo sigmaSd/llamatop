@@ -45,8 +45,13 @@ jobs:
         include:
           - { name: linux-x64, os: ubuntu-24.04, args: "--linux AppImage deb rpm --x64" }
           - { name: windows-x64, os: windows-2025, args: "--win nsis --x64" }
-          # both chips in one job: one latest-mac.yml listing both
-          - { name: macos, os: macos-15, args: "--mac dmg zip --arm64 --x64" }
+          # both chips in one job: one latest-mac.yml listing both, and speech to text's native packages for both
+          # (tools/speech-modules.ts)
+          - name: macos
+            os: macos-15
+            args: "--mac dmg zip --arm64 --x64"
+            install: "--cpu=arm64 --cpu=x64"
+            speech: "darwin-arm64 darwin-x64"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -57,11 +62,12 @@ jobs:
       - name: rpm tools (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y rpm
-      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile ${{ matrix.install }}
       - run: pnpm exec vp test
         shell: bash
       - run: pnpm exec vp build
       - run: pnpm exec vp pack
+      - run: node tools/speech-modules.ts ${{ matrix.speech }}
       - name: Package
         shell: bash
         env:

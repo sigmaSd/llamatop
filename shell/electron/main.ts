@@ -24,6 +24,14 @@ const APP_DIR = fileURLToPath(new URL("../../", import.meta.url));
 const DEV = process.argv.includes("--dev");
 const NO_WINDOW = process.argv.includes("--no-window");
 const ICON = join(APP_DIR, "app", "icon.png");
+/**
+ * Speech to text's engine (acp-chat's speech-worker.mjs) and the native packages it loads, in node_modules beside
+ * it: the package carries its system's, unpacked from the archive (builder.yml); the checkout has one folder per
+ * system (tools/speech-modules.ts).
+ */
+const SPEECH = app.isPackaged
+  ? join(APP_DIR.replace(/app\.asar([\\/])/, "app.asar.unpacked$1"), "dist", "speech")
+  : join(APP_DIR, "dist", "speech", `${process.platform}-${process.arch}`);
 
 if (process.env.LLAMATOP_USERDATA) app.setPath("userData", process.env.LLAMATOP_USERDATA);
 // Chromium's own log lines: only fatal ones in the package (on GNOME's Wayland it writes one every few frames)
@@ -68,7 +76,9 @@ async function main() {
   ses.setPermissionRequestHandler((_wc, permission, done) => done(allowed.has(permission)));
   ses.setPermissionCheckHandler((_wc, permission) => allowed.has(permission));
 
-  const core = new Core(join(app.getPath("userData"), "state"));
+  const core = new Core(join(app.getPath("userData"), "state"), {
+    speechWorker: join(SPEECH, "speech-worker.mjs"),
+  });
   core.appVersion = app.getVersion();
   core.autoGetLlamaCpp = true; // no llama-server anywhere: llama.cpp's own build is downloaded (src/llamacpp.ts)
   const pick = async (title: string, properties: ("openDirectory" | "openFile" | "showHiddenFiles")[]) => {

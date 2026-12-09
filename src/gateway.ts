@@ -4,6 +4,8 @@
 // (server-sent events included). A run that isn't started is started first when it's marked "start on
 // request" (src/core.ts ensure). GET /v1/models lists the runs; POST /models/unload {"model": name} stops one
 // (llama.cpp's router has the same), so a client that started a run on request can give its memory back.
+// POST /v1/audio/transcriptions (OpenAI's: multipart with `file`, and `language` if known) writes down speech with
+// the speech model (src/speech.ts), listed in /v1/models with meta.kind "transcribe".
 //
 // Who may use it: requests addressed to 127.0.0.1 / localhost on its port only (no DNS rebinding from a web
 // page), carrying the gateway's key (Authorization: Bearer, written into pi's and opencode's configs). No
@@ -26,6 +28,10 @@ export interface GatewayRuns {
   used(name: string): void;
   /** Stops the run named; throws a GatewayError when there's none of that name. */
   unload(name: string): Promise<void>;
+  /** The speech model, when there's one (its id in /v1/models). */
+  speech(): { name: string } | null;
+  /** The words in a recording; throws a GatewayError when there's no speech model. */
+  transcribe(audio: Uint8Array, type: string, language?: string): Promise<string>;
 }
 
 export class GatewayError extends Error {
@@ -119,19 +125,27 @@ export async function startGateway(
     const url = new URL(req.url ?? "/", "http://x");
     const path = url.pathname;
     if (req.method === "GET" && (path === "/v1/models" || path === "/models")) {
+      const chat = runs.list().map((r) => ({
+        id: r.name,
+        object: "model",
+        owned_by: "llamatop",
+        created: 0,
+        meta: { kind: "chat", ready: r.ready, n_ctx: r.context },
+      }));
+      const sp = runs.speech();
+      const speech = sp
+        ? [
+            {
+              id: sp.name,
+              object: "model",
+              owned_by: "llamatop",
+              created: 0,
+              meta: { kind: "transcribe", ready: true },
+            },
+          ]
+        : [];
       res.writeHead(200, { "content-type": "application/json" });
-      return res.end(
-        JSON.stringify({
-          object: "list",
-          data: runs.list().map((r) => ({
-            id: r.name,
-            object: "model",
-            owned_by: "llamatop",
-            created: 0,
-            meta: { ready: r.ready, n_ctx: r.context },
-          })),
-        }),
-      );
+      return res.end(JSON.stringify({ object: "list", data: [...chat, ...speech] }));
     }
     if (req.method === "POST" && (path === "/v1/models/unload" || path === "/models/unload")) {
       let name: unknown;
@@ -144,6 +158,39 @@ export async function startGateway(
       await runs.unload(name);
       res.writeHead(200, { "content-type": "application/json" });
       return res.end('{"success":true}');
+    }
+    if (req.method === "POST" && (path === "/v1/audio/transcriptions" || path === "/audio/transcriptions")) {
+      const type = req.headers["content-type"] ?? "";
+      if (!type.startsWith("multipart/form-data"))
+        throw new GatewayError(400, "send multipart/form-data with a file");
+      let form: FormData;
+      try {
+        form = await new Response(new Uint8Array(await readBody(req)), {
+          headers: { "content-type": type },
+        }).formData();
+      } catch {
+        throw new GatewayError(400, "unreadable multipart body");
+      }
+      const file = form.get("file");
+      if (!(file instanceof Blob) || !file.size) throw new GatewayError(400, 'no recording in "file"');
+      const language = form.get("language");
+      let text: string;
+      try {
+        text = await runs.transcribe(
+          new Uint8Array(await file.arrayBuffer()),
+          file.type,
+          typeof language === "string" && language && language !== "auto" ? language : undefined,
+        );
+      } catch (e) {
+        if (e instanceof GatewayError) throw e;
+        throw new GatewayError(422, (e as Error).message); // the engine couldn't: a bad recording, no ffmpeg…
+      }
+      if (form.get("response_format") === "text") {
+        res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+        return res.end(text);
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ text }));
     }
     if (req.method === "GET" && path === "/health") {
       res.writeHead(200, { "content-type": "application/json" });

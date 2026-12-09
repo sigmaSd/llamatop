@@ -31,6 +31,7 @@ import {
 import { type Fit, Fitter, withBlocks } from "./fit.ts";
 import { type Gateway, GatewayError, startGateway } from "./gateway.ts";
 import { findTailnet, type Tailnet, tailnetAddresses } from "./tailnet.ts";
+import { SpeechToText } from "./speech.ts";
 import { commonFolders, memoryEstimate, type ModelFile, ModelFinder } from "./models.ts";
 import { launchKey, noTotals, Processes, rate, type Running, type Totals } from "./processes.ts";
 import {
@@ -65,6 +66,10 @@ export interface Settings {
   gatewayKey: string;
   /** The gateway also on this computer's tailnet addresses (Tailscale), for the user's other devices. */
   tailnet: boolean;
+  /** The speech model /v1/audio/transcriptions runs (src/speech.ts): its path; "" the first found, "off" none. */
+  speechModel: string;
+  /** The language assumed when a request names none ("en"…); "": the model tells, if it can. */
+  speechLanguage: string;
   /** The provider llamatop owns in pi's and opencode's configs. */
   providerId: string;
   /** Where those configs are; "": the usual place. */
@@ -89,6 +94,8 @@ const defaults = (): Settings => ({
   gatewayPort: 9931,
   gatewayKey: randomUUID().replaceAll("-", ""),
   tailnet: false,
+  speechModel: "",
+  speechLanguage: "",
   providerId: "llamatop",
   configPaths: { pi: "", opencode: "" },
   theme: "auto",
@@ -98,6 +105,9 @@ const defaults = (): Settings => ({
   defaultContext: 32768,
   keepCardsAwake: true,
 });
+
+/** The id a speech model has in /v1/models: its file's name without .gguf. */
+const speechName = (m: ModelFile) => m.file.replace(/\.gguf$/i, "");
 
 function readJson<T>(path: string, fallback: T): T {
   try {
@@ -166,8 +176,15 @@ export class Core {
   /** What each running server's totals add to: the saved ones when it started with the same settings. */
   readonly #speedBase = new Map<string, { startedAt: number; totals: Totals }>();
 
-  constructor(dir: string) {
+  readonly speech: SpeechToText;
+
+  /** `speechWorker`: acp-chat's speech-worker.mjs, where the desktop app's package has it (src/speech.ts). */
+  constructor(dir: string, options: { speechWorker?: string } = {}) {
     this.dir = dir;
+    this.speech = new SpeechToText({
+      ...(options.speechWorker ? { worker: options.speechWorker } : {}),
+      log: (line) => console.error(line),
+    });
     mkdirSync(dir, { recursive: true });
     this.settings = { ...defaults(), ...readJson<Partial<Settings>>(join(dir, "settings.json"), {}) };
     // a settings.json from before a client was added lacks its entry
@@ -303,8 +320,17 @@ export class Core {
     this.#cardsWanted = false;
     this.awake.hold(false);
     clearInterval(this.#tailnetTimer);
+    this.speech.close();
     await this.gateway?.close();
     this.gateway = null;
+  }
+
+  /** The speech model the gateway runs: Settings' choice, else the first found; null when off or none. */
+  speechModel(): ModelFile | null {
+    const want = this.settings.speechModel;
+    if (want === "off") return null;
+    const found = this.models.filter((m) => m.kind === "speech");
+    return (want ? found.find((m) => m.path === want) : found[0]) ?? null;
   }
 
   // ------------------------------------------------------------------ change notices
@@ -401,6 +427,15 @@ export class Core {
         const run = this.runs.find((r) => r.name === name);
         if (!run) throw new GatewayError(404, `llamatop has no run named "${name}"`);
         await this.processes.stop(run.id);
+      },
+      speech: () => {
+        const m = this.speechModel();
+        return m ? { name: speechName(m) } : null;
+      },
+      transcribe: (audio: Uint8Array, type: string, language?: string) => {
+        const m = this.speechModel();
+        if (!m) throw new GatewayError(404, "no speech model (Settings → Speech to text)");
+        return this.speech.transcribe(m, this.settings.speechLanguage, audio, type, language);
       },
     };
     const open = (tailnet?: Tailnet) =>
@@ -849,6 +884,16 @@ export class Core {
       gateway ||= (patch.tailnet === true) !== s.tailnet;
       s.tailnet = patch.tailnet === true;
     }
+    if ("speechModel" in patch) {
+      s.speechModel = str(patch.speechModel);
+      this.speech.close(); // the next request loads the new one
+    }
+    if ("speechLanguage" in patch) {
+      const l = str(patch.speechLanguage).trim().toLowerCase();
+      if (l && !/^[a-z]{2,3}$/.test(l))
+        throw new UserError('A language is a code like "en" or "ar", or empty');
+      s.speechLanguage = l;
+    }
     if ("defaultBinary" in patch) s.defaultBinary = str(patch.defaultBinary);
     if ("keepCardsAwake" in patch) {
       s.keepCardsAwake = patch.keepCardsAwake === true;
@@ -919,6 +964,18 @@ export class Core {
         key: this.settings.gatewayKey,
         tailnet: this.settings.tailnet ? { url: this.tailnetUrl() } : null,
       },
+      speech: (() => {
+        const m = this.speechModel();
+        return m
+          ? {
+              path: m.path,
+              name: speechName(m),
+              title: m.title,
+              languages: m.speech?.languages ?? [],
+              detects: !!m.speech?.detects,
+            }
+          : null;
+      })(),
       settings: this.settings,
       cards: {
         list: this.awake.cards(),

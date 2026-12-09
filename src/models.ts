@@ -10,7 +10,9 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { type GgufHeader, type GgufValue, readGguf, tensorBytes } from "./gguf.ts";
 
-export type FileKind = "model" | "mmproj" | "adapter";
+/** A speech-to-text model is transcribe.cpp's (its header's stt.* keys): the gateway's /v1/audio/transcriptions
+ * runs it (src/speech.ts), not llama.cpp. */
+export type FileKind = "model" | "mmproj" | "adapter" | "speech";
 
 export interface ModelFile {
   path: string;
@@ -57,6 +59,9 @@ export interface ModelFile {
   /** The sampling settings its maker put in the file (general.sampling.*), by the run option they match (temp,
    * topP…): llama.cpp uses them for a run that sets none of its own, in place of its general defaults. */
   sampling: Record<string, number>;
+  /** A speech model's languages (general.languages), and whether it tells which one it hears (else it must be
+   * told: the first is assumed). */
+  speech?: { languages: string[]; detects: boolean };
 }
 
 /** The sampling keys a file may carry, and the run options (src/runs.ts) they stand for. */
@@ -171,7 +176,9 @@ export function describe(path: string, header: GgufHeader, size: number) {
   const type = text(m["general.type"]);
   const lower = basename(path).toLowerCase();
   let kind: FileKind;
-  if (type === "mmproj" || arch === "clip" || lower.includes("mmproj")) kind = "mmproj";
+  const stt = Object.keys(m).some((k) => k.startsWith("stt."));
+  if (stt) kind = "speech";
+  else if (type === "mmproj" || arch === "clip" || lower.includes("mmproj")) kind = "mmproj";
   else if (type === "adapter") kind = "adapter";
   else if (type === "vocab" || header.tensorCount === 0) return null;
   else kind = "model";
@@ -264,6 +271,16 @@ export function describe(path: string, header: GgufHeader, size: number) {
     tools: /\btools?\b/.test(template),
     reasoning: /<think>|reasoning|enable_thinking|thinking/i.test(template),
     mmproj: [],
+    ...(stt
+      ? {
+          speech: {
+            languages: (Array.isArray(m["general.languages"]) ? m["general.languages"] : [])
+              .map(text)
+              .filter(Boolean),
+            detects: m["stt.capability.lang_detect"] === true,
+          },
+        }
+      : {}),
   } satisfies ModelFile;
 }
 

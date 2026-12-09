@@ -291,6 +291,8 @@ test.skipIf(process.platform !== "linux")(
       only: () => null,
       used: () => {},
       unload: () => Promise.resolve(),
+      speech: () => null,
+      transcribe: () => Promise.reject(new Error("no speech model")),
     };
     const gw = await startGateway(runs, {
       port: 0,
@@ -332,3 +334,64 @@ test.skipIf(process.platform !== "linux")(
     }
   },
 );
+
+test("gateway: speech to text takes a multipart recording and answers with its words", async () => {
+  const { startGateway } = await import("../src/gateway.ts");
+  const heard: { bytes: number; type: string; language?: string }[] = [];
+  let speech: { name: string } | null = { name: "cohere-transcribe-2.0-Q4_K_M" };
+  const runs = {
+    list: () => [{ name: "Alpha", ready: true, context: 4096 }],
+    ensure: () => Promise.reject(new Error("not here")),
+    only: () => null,
+    used: () => {},
+    unload: () => Promise.resolve(),
+    speech: () => speech,
+    transcribe: (audio: Uint8Array, type: string, language?: string) => {
+      heard.push({ bytes: audio.length, type, ...(language ? { language } : {}) });
+      return Promise.resolve("hello there");
+    },
+  };
+  const gw = await startGateway(runs, { port: 0, key: () => "gw-key" });
+  const base = `http://127.0.0.1:${gw.port}/v1`;
+  const auth = { authorization: "Bearer gw-key" };
+  const send = (form: FormData, headers: Record<string, string> = auth) =>
+    fetch(`${base}/audio/transcriptions`, { method: "POST", headers, body: form });
+  const recording = () => {
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(44)], { type: "audio/wav" }), "say.wav");
+    return form;
+  };
+  try {
+    const models = (await (await fetch(`${base}/models`, { headers: auth })).json()) as {
+      data: { id: string; meta: { kind: string } }[];
+    };
+    expect(models.data.map((m) => [m.id, m.meta.kind])).toEqual([
+      ["Alpha", "chat"],
+      ["cohere-transcribe-2.0-Q4_K_M", "transcribe"],
+    ]);
+
+    let r = await send(recording());
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ text: "hello there" });
+    const withLanguage = recording();
+    withLanguage.append("language", "ar");
+    withLanguage.append("response_format", "text");
+    r = await send(withLanguage);
+    expect(await r.text()).toBe("hello there");
+    expect(heard).toEqual([
+      { bytes: 44, type: "audio/wav" },
+      { bytes: 44, type: "audio/wav", language: "ar" },
+    ]);
+
+    expect((await send(recording(), {})).status).toBe(401);
+    const empty = new FormData();
+    empty.append("language", "en");
+    expect((await send(empty)).status).toBe(400);
+
+    speech = null;
+    const listed = (await (await fetch(`${base}/models`, { headers: auth })).json()) as { data: unknown[] };
+    expect(listed.data).toHaveLength(1);
+  } finally {
+    await gw.close();
+  }
+});
