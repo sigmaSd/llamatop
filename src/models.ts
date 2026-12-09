@@ -294,8 +294,9 @@ interface Seen {
   v?: number;
 }
 
-/** 2: token tables in bytes, measured from the tensor lists, and later parts read for theirs; 3: sampling. */
-const SEEN = 3;
+/** 2: token tables in bytes, measured from the tensor lists, and later parts read for theirs; 3: sampling; 4: speech
+ * models (kind "speech"). */
+const SEEN = 4;
 
 /** The .gguf files under `root`, `depth` levels down (hidden folders and node_modules skipped). */
 async function ggufsUnder(root: string, depth: number, out: string[]) {
