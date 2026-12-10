@@ -59,6 +59,13 @@ const SHOTS: Shot[] = [
     scrollTo: '[data-f="one-run"]',
     block: "center",
   },
+  {
+    name: "unload-after-dark",
+    view: { kind: "settings" },
+    theme: "dark",
+    scrollTo: '[data-f="unload-after"]',
+    block: "center",
+  },
 ];
 const WIDTH = 1280,
   HEIGHT = 800,
