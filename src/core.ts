@@ -79,6 +79,8 @@ export interface Settings {
   defaultContext: number;
   /** Keep the graphics cards from powering down while a run is loading or ready (src/awake.ts). */
   keepCardsAwake: boolean;
+  /** Starting a run stops the others (by hand or on request through the gateway), as if every run were exclusive. */
+  oneRun: boolean;
 }
 
 export interface Shell {
@@ -104,6 +106,8 @@ const defaults = (): Settings => ({
   // they compact their sessions against the contextWindow llamatop writes for them.
   defaultContext: 32768,
   keepCardsAwake: true,
+  // two models rarely fit on one card together: the second would push the first into the computer's memory
+  oneRun: true,
 });
 
 /** The id a speech model has in /v1/models: its file's name without .gguf. */
@@ -629,13 +633,17 @@ export class Core {
     }
   }
 
-  /** Start a run; an exclusive run stops the others first, and any start stops a running exclusive one. */
+  /**
+   * Start a run; with one run at a time (the default), or an exclusive run, the others are stopped first, and any
+   * start stops a running exclusive one.
+   */
   async startRun(id: string): Promise<Running> {
     const run = this.run(id);
     const others = this.processes.live().filter((p) => p.runId !== id);
-    const toStop = run.exclusive
-      ? others
-      : others.filter((p) => this.runs.find((r) => r.id === p.runId)?.exclusive);
+    const toStop =
+      this.settings.oneRun || run.exclusive
+        ? others
+        : others.filter((p) => this.runs.find((r) => r.id === p.runId)?.exclusive);
     await Promise.all(toStop.map((p) => this.processes.stop(p.runId)));
     const can: Can = { ...this.can(run), cacheRam: await this.#cacheRamAtStart(run) };
     try {
@@ -895,6 +903,7 @@ export class Core {
       s.speechLanguage = l;
     }
     if ("defaultBinary" in patch) s.defaultBinary = str(patch.defaultBinary);
+    if ("oneRun" in patch) s.oneRun = patch.oneRun === true;
     if ("keepCardsAwake" in patch) {
       s.keepCardsAwake = patch.keepCardsAwake === true;
       this.#holdCards();

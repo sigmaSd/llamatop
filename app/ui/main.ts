@@ -1059,7 +1059,9 @@ function runView(run: RunView) {
       ),
       sw(
         "Exclusive",
-        "Stops the other runs when it starts (big models that don't fit together)",
+        s.settings.oneRun
+          ? "Every run stops the others already: One run at a time is on in Settings"
+          : "Stops the other runs when it starts (big models that don't fit together)",
         run.exclusive,
         "exclusive",
         (on) => update(run, { exclusive: on }),
@@ -1985,6 +1987,19 @@ function settingsView() {
         "small",
         null,
         "Tokens a new run starts with (less when its model was trained on less). Runs already made keep theirs.",
+      ),
+    ),
+
+    h("h2", null, "Running"),
+    h(
+      "div",
+      { class: "card" },
+      sw(
+        "One run at a time",
+        "Starting a run, here or on request through the gateway, stops the others first, so two models never fight over a card's memory. An app still answering on the stopped run loses its answer.",
+        s.settings.oneRun,
+        "one-run",
+        (v) => act(() => post("settings", { oneRun: v })),
       ),
     ),
 

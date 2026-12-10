@@ -25,8 +25,8 @@ are made too, but **untested**: [tell us how they do](https://github.com/sigmaSd
   builds) says what each graphics card would hold, what stays in the computer's memory, and what `--fit` would
   change to make it fit.
 - **One address for every run**: a gateway on `127.0.0.1:9931/v1` (OpenAI-compatible) hands each request to the
-  run named in its `model`, starting it first if it's set to start on request, and `POST /models/unload {"model": …}` stops one. An
-  *exclusive* run stops the others, for models that don't fit together. Turn on **Reachable from your
+  run named in its `model`, starting it first if it's set to start on request, and `POST /models/unload {"model": …}` stops one.
+  One run at a time (the default): starting one stops the others, so two models never fight over the card. Turn on **Reachable from your
   tailnet** (Settings → Gateway) and your other devices on [Tailscale](https://tailscale.com), a phone or a
   laptop, can use it too, at this computer's tailnet name and with the gateway's key (Settings shows both as QR
   codes to scan).

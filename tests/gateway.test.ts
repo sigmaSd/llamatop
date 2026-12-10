@@ -182,9 +182,33 @@ test.skipIf(process.platform !== "linux")(
   },
 );
 
+spawns("gateway: one run at a time (the default) stops the run up when another is asked for", async () => {
+  const { core, alpha, beta, ask } = await setup("gw-one-run");
+  try {
+    expect(core.settings.oneRun).toBe(true);
+    await core.startRun(alpha.id);
+    expect((await ask({ model: "Beta-Q8_0" })).status).toBe(200);
+    expect(core.processes.get(alpha.id)?.phase).toBe("stopped");
+    expect(core.processes.get(beta.id)?.phase).toBe("ready");
+
+    await core.setSettings({ oneRun: false }); // turned off: runs share the card
+    expect((await ask({ model: "Alpha-Q4_K_M" })).status).toBe(200);
+    expect(
+      core.processes
+        .live()
+        .map((p) => p.runId)
+        .sort(),
+    ).toEqual([alpha.id, beta.id].sort());
+  } finally {
+    await core.stop();
+  }
+  expect(core.processes.live()).toEqual([]);
+});
+
 spawns("gateway: an exclusive run stops the others; a server that fails to load says why", async () => {
   const { core, alpha, beta, ask } = await setup("gw-exclusive");
   try {
+    await core.setSettings({ oneRun: false }); // the run's own flag, not the setting
     await core.startRun(alpha.id);
     core.updateRun(beta.id, { exclusive: true });
     expect((await ask({ model: "Beta-Q8_0" })).status).toBe(200);
