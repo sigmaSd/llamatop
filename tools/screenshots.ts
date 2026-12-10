@@ -52,6 +52,13 @@ const SHOTS: Shot[] = [
     scrollTo: '[data-f="speech-model"]',
     block: "center",
   },
+  {
+    name: "one-run-dark",
+    view: { kind: "settings" },
+    theme: "dark",
+    scrollTo: '[data-f="one-run"]',
+    block: "center",
+  },
 ];
 const WIDTH = 1280,
   HEIGHT = 800,
