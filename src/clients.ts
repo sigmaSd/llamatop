@@ -48,9 +48,26 @@ function piProvider(runs: RunFacts[], gw: Gateway) {
       name: `${f.run.name} (llamatop)`,
       input: f.run.mmproj ? ["text", "image"] : ["text"],
       ...(f.run.caps.reasoning ? { reasoning: true } : {}),
+      ...(f.run.caps.reasoning && f.model?.efforts
+        ? { thinkingLevelMap: thinkingLevels(f.model.efforts) }
+        : {}),
       // pi asks for 16 384 tokens of output by default: more than a small context holds
       ...(context(f) ? { contextWindow: context(f), maxTokens: Math.min(16384, context(f)) } : {}),
     })),
+  };
+}
+
+/**
+ * pi's thinking levels for a model whose template names its efforts: the ones it takes, sent as they are, and the
+ * others hidden, so pi never asks for one llama-server refuses (pi's default, medium, isn't one of Qwen4's).
+ */
+function thinkingLevels(efforts: string[]) {
+  const has = (l: string) => efforts.includes(l);
+  return {
+    ...(has("off") ? { off: "off" } : has("none") ? { off: "none" } : {}),
+    ...Object.fromEntries(
+      (["minimal", "low", "medium", "high", "xhigh", "max"] as const).map((l) => [l, has(l) ? l : null]),
+    ),
   };
 }
 

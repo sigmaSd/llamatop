@@ -272,3 +272,20 @@ test("models: Qwen4's n-gram table, alone in the last part, is measured, and rea
   expect(mtp).toBeGreaterThan((size - est.tokenTable) / 41);
   expect(mtp).toBeLessThan(size / 41 + 1048576 * 2 * 512 * 2);
 });
+
+test("models: the thinking efforts a template lists for reasoning_effort are read from it", async () => {
+  const { describe: describeModel } = await import("../src/models.ts");
+  const header = (template: string) =>
+    ({
+      meta: { "general.architecture": "qwen4exp", "tokenizer.chat_template": template },
+      tensorCount: 1,
+    }) as unknown as Parameters<typeof describeModel>[1];
+  const qwen4 =
+    "{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}" +
+    "{{ raise_exception('Unsupported reasoning_effort=' ~ reasoning_effort ~ '.') }}{%- endif -%}";
+  expect(describeModel("/m/q.gguf", header(qwen4), 1)?.efforts).toEqual(["xhigh", "high", "low", "off"]);
+  // gpt-oss style: the value is used as it is, any one taken
+  expect(
+    describeModel("/m/g.gguf", header("Reasoning: {{ reasoning_effort | default('medium') }}"), 1)?.efforts,
+  ).toBeUndefined();
+});

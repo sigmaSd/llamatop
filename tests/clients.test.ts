@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { parse } from "jsonc-parser";
 import { expect, test } from "vite-plus/test";
 import { planClient, withoutProvider, writeConfig } from "../src/clients.ts";
+import type { ModelFile } from "../src/models.ts";
 import type { Run } from "../src/runs.ts";
 
 const gw = { url: "http://127.0.0.1:9931/v1", key: "k3y" };
@@ -113,4 +114,30 @@ test("clients: a config that isn't valid JSON is left alone", () => {
   const plan = planClient("pi", join(dir, "models.json"), "llamatop", [], gw);
   expect(plan.error).toMatch(/not valid JSON/);
   expect(plan.changed).toBe(false);
+});
+
+test("clients: pi offers only the thinking levels a model's template takes (Qwen4 has no medium)", () => {
+  const qwen4 = { efforts: ["xhigh", "high", "low", "off"] } as ModelFile;
+  const plan = planClient(
+    "pi",
+    join(scratch("pi-levels"), "models.json"),
+    "llamatop",
+    [
+      { run: run("qwen4"), model: qwen4 },
+      { run: run("other"), model: {} as ModelFile }, // its template takes any effort: pi's own levels
+    ],
+    gw,
+  );
+  const [q, o] = (parse(plan.after) as { providers: { llamatop: { models: Record<string, unknown>[] } } })
+    .providers.llamatop.models;
+  expect(q.thinkingLevelMap).toEqual({
+    off: "off",
+    minimal: null,
+    low: "low",
+    medium: null,
+    high: "high",
+    xhigh: "xhigh",
+    max: null,
+  });
+  expect(o.thinkingLevelMap).toBeUndefined();
 });

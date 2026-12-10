@@ -38,6 +38,9 @@ export interface ModelFile {
   /** What its chat template suggests it does. */
   tools: boolean;
   reasoning: boolean;
+  /** The thinking efforts its template accepts (reasoning_effort), when it lists them: Qwen4's are xhigh, high,
+   * low and off, and llama-server refuses the others ("medium"). A template that lists none takes any. */
+  efforts?: string[];
   /** mmproj files next to it (a model's possible eyes). */
   mmproj: string[];
   /** Layers it has to guess the next words with (MTP, `<arch>.nextn_predict_layers`): with one, llama.cpp can
@@ -270,6 +273,7 @@ export function describe(path: string, header: GgufHeader, size: number) {
     ),
     tools: /\btools?\b/.test(template),
     reasoning: /<think>|reasoning|enable_thinking|thinking/i.test(template),
+    ...efforts(template),
     mmproj: [],
     ...(stt
       ? {
@@ -296,7 +300,7 @@ interface Seen {
 
 /** 2: token tables in bytes, measured from the tensor lists, and later parts read for theirs; 3: sampling; 4: speech
  * models (kind "speech"). */
-const SEEN = 4;
+const SEEN = 5;
 
 /** The .gguf files under `root`, `depth` levels down (hidden folders and node_modules skipped). */
 async function ggufsUnder(root: string, depth: number, out: string[]) {
@@ -463,4 +467,12 @@ export function memoryEstimate(
   const disk = lazyTable(m, lazy) ? m.layerTable : 0;
   const weights = m.size - disk;
   return { weights, mmproj, kv, mtp: guess, tokenTable, disk, total: weights + mmproj + kv + guess, tokens };
+}
+
+/** The efforts a template lists for reasoning_effort (`reasoning_effort not in ('xhigh', 'high', 'low', 'off')`). */
+function efforts(template: string): { efforts?: string[] } {
+  const found = new Set<string>();
+  for (const m of template.matchAll(/reasoning_effort\s+(?:not\s+)?in\s*[([]([^)\]]*)[)\]]/g))
+    for (const q of m[1].matchAll(/['"]([\w-]+)['"]/g)) found.add(q[1]);
+  return found.size ? { efforts: [...found] } : {};
 }
