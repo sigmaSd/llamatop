@@ -45,6 +45,13 @@ const SHOTS: Shot[] = [
     scrollTo: 'input[name="default-binary"]',
     block: "center",
   },
+  {
+    name: "speech-dark",
+    view: { kind: "settings" },
+    theme: "dark",
+    scrollTo: '[data-f="speech-model"]',
+    block: "center",
+  },
 ];
 const WIDTH = 1280,
   HEIGHT = 800,

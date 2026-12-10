@@ -66,6 +66,7 @@ export function stage(dir: string) {
     gemma: join(lms, "gemma-4-26B-A4B-it-Q4_K_M.gguf"),
     gemmaEyes: join(lms, "mmproj-model-f16.gguf"),
     small: join(mine, "Qwen3.5-4B-Q4_K_M.gguf"),
+    speech: join(mine, "cohere-transcribe-2.0-Q4_K_M.gguf"),
   };
   model(files.q9, qwen("Qwen3.5 9B", 32, 4096, 4), 5_680_000_000);
   model(files.q9eyes, projector("Qwen3.5 9B vision"), 918_000_000);
@@ -89,6 +90,32 @@ export function stage(dir: string) {
     16_200_000_000,
   );
   model(files.gemmaEyes, projector("Gemma 4 vision"), 1_190_000_000);
+  model(
+    files.speech,
+    {
+      "general.architecture": "cohere_v2",
+      "general.name": "Cohere Transcribe 2.0",
+      "general.languages": [
+        "en",
+        "fr",
+        "de",
+        "it",
+        "es",
+        "pt",
+        "el",
+        "nl",
+        "pl",
+        "zh",
+        "ja",
+        "ko",
+        "vi",
+        "ar",
+      ],
+      "stt.variant": "cohere-transcribe-2.0",
+      "stt.capability.lang_detect": true,
+    },
+    1_404_711_296,
+  );
 
   // a "llama.cpp checkout": its build/bin/llama-server is the stand-in
   const bin = join(home, "llama.cpp", "build", "bin");
