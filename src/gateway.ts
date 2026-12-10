@@ -25,7 +25,9 @@ export interface GatewayRuns {
   ensure(name: string): Promise<Running>;
   /** The one run up, when a request names none (GET /props, /slots…). */
   only(): Running | null;
+  /** A request to `name` begins (used) and ends (done). */
   used(name: string): void;
+  done(name: string): void;
   /** Stops the run named; throws a GatewayError when there's none of that name. */
   unload(name: string): Promise<void>;
   /** The speech model, when there's one (its id in /v1/models). */
@@ -213,7 +215,9 @@ export async function startGateway(
       target = runs.only();
       if (!target) throw new GatewayError(400, 'say which run in "model" (several or none are running)');
     }
-    runs.used(target.name);
+    const running = target;
+    runs.used(running.name);
+    res.on("close", () => runs.done(running.name));
 
     const headers = new Headers();
     for (const [k, v] of Object.entries(req.headers)) {

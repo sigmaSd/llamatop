@@ -2002,6 +2002,24 @@ function settingsView() {
         (v) => act(() => post("settings", { oneRun: v })),
       ),
     ),
+    h(
+      "label",
+      { class: "field", style: "max-width: 240px; margin-top: 12px" },
+      h("span", null, "Stop unused runs after (minutes)"),
+      h("input", {
+        type: "text",
+        inputmode: "numeric",
+        "data-f": "unload-after",
+        value: s.settings.unloadAfter,
+        onchange: (e: Event) =>
+          act(() => post("settings", { unloadAfter: Number((e.target as HTMLInputElement).value) })),
+      }),
+      h(
+        "small",
+        null,
+        "A run started on request stops once nobody has used it for this long, so its card can power down; the next request starts it again. 0: never.",
+      ),
+    ),
 
     cardsSettings(),
 

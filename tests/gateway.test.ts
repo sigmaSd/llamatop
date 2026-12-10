@@ -205,6 +205,36 @@ spawns("gateway: one run at a time (the default) stops the run up when another i
   expect(core.processes.live()).toEqual([]);
 });
 
+spawns(
+  "gateway: a run started on request stops after 15 unused minutes (the default), and the next request starts it again",
+  async () => {
+    const { core, alpha, beta, ask } = await setup("gw-idle");
+    try {
+      await core.setSettings({ oneRun: false });
+      expect(core.settings.unloadAfter).toBe(15);
+      expect((await ask({ model: "Alpha-Q4_K_M" })).status).toBe(200);
+      await core.startRun(beta.id);
+      core.updateRun(beta.id, { onDemand: false }); // started for good: stays
+      const later = Date.now() + 16 * 60_000;
+
+      await core.unloadIdle(Date.now() + 14 * 60_000);
+      expect(core.processes.get(alpha.id)?.phase).toBe("ready");
+      await core.unloadIdle(later);
+      expect(core.processes.get(alpha.id)?.phase).toBe("stopped");
+      expect(core.processes.get(beta.id)?.phase).toBe("ready");
+
+      expect((await ask({ model: "Alpha-Q4_K_M" })).status).toBe(200);
+      await core.setSettings({ unloadAfter: 0 }); // never
+      await core.unloadIdle(later + 60 * 60_000);
+      expect(core.processes.get(alpha.id)?.phase).toBe("ready");
+      await expect(core.setSettings({ unloadAfter: -1 })).rejects.toThrow(/whole number/);
+    } finally {
+      await core.stop();
+    }
+    expect(core.processes.live()).toEqual([]);
+  },
+);
+
 spawns("gateway: an exclusive run stops the others; a server that fails to load says why", async () => {
   const { core, alpha, beta, ask } = await setup("gw-exclusive");
   try {
@@ -314,6 +344,7 @@ test.skipIf(process.platform !== "linux")(
       ensure: () => Promise.reject(new Error("not here")),
       only: () => null,
       used: () => {},
+      done: () => {},
       unload: () => Promise.resolve(),
       speech: () => null,
       transcribe: () => Promise.reject(new Error("no speech model")),
@@ -368,6 +399,7 @@ test("gateway: speech to text takes a multipart recording and answers with its w
     ensure: () => Promise.reject(new Error("not here")),
     only: () => null,
     used: () => {},
+    done: () => {},
     unload: () => Promise.resolve(),
     speech: () => speech,
     transcribe: (audio: Uint8Array, type: string, language?: string) => {

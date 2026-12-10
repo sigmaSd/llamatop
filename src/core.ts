@@ -81,6 +81,8 @@ export interface Settings {
   keepCardsAwake: boolean;
   /** Starting a run stops the others (by hand or on request through the gateway), as if every run were exclusive. */
   oneRun: boolean;
+  /** Minutes a run started on request may sit unused before it's stopped (0: never); the next request starts it again. */
+  unloadAfter: number;
 }
 
 export interface Shell {
@@ -108,6 +110,9 @@ const defaults = (): Settings => ({
   keepCardsAwake: true,
   // two models rarely fit on one card together: the second would push the first into the computer's memory
   oneRun: true,
+  // a loaded model keeps its card awake (and held awake, with keepCardsAwake): stopping an unused one lets the card
+  // power down, which also clears a card stuck at full power with nothing to do (amdgpu, RX 7600 XT)
+  unloadAfter: 15,
 });
 
 /** The id a speech model has in /v1/models: its file's name without .gguf. */
@@ -174,6 +179,9 @@ export class Core {
   readonly #fitter = new Fitter();
   readonly #listeners = new Set<() => void>();
   readonly #lastUsed = new Map<string, number>();
+  /** Gateway requests under way, by run name. */
+  readonly #inFlight = new Map<string, number>();
+  #idleTimer: ReturnType<typeof setInterval> | undefined;
   #changeTimer: ReturnType<typeof setTimeout> | undefined;
   /** By run id (speeds.json). */
   #speeds: Record<string, Speed>;
@@ -252,6 +260,8 @@ export class Core {
     const reaped = this.processes.reap();
     if (reaped) console.log(`Stopped ${reaped} llama-server(s) left running by a previous llamatop`);
     await this.startGateway();
+    this.#idleTimer = setInterval(() => void this.unloadIdle(), 30_000);
+    this.#idleTimer.unref?.();
     await this.scan();
     if (this.autoGetLlamaCpp && llamacpp.supported()) {
       // first start (no working llama-server anywhere): get one; else only see whether a newer one is out
@@ -318,12 +328,28 @@ export class Core {
     this.binaries = list.map((b) => ({ ...b, downloaded: b.path === got?.server }));
   }
 
+  /** Stops the runs started on request that have been ready and unused for Settings' unloadAfter minutes. */
+  async unloadIdle(now = Date.now()) {
+    const after = this.settings.unloadAfter * 60_000;
+    if (!after) return;
+    for (const p of this.processes.live()) {
+      const run = this.runs.find((r) => r.id === p.runId);
+      if (p.phase !== "ready" || !run?.onDemand) continue; // one started for good stays
+      if (this.#inFlight.get(p.name) || p.speed.busy) continue;
+      const since = Math.max(p.readyAt, this.#lastUsed.get(p.name) ?? 0);
+      if (now - since < after) continue;
+      console.log(`Stopping ${p.name}: unused for ${Math.round((now - since) / 60_000)} min`);
+      await this.processes.stop(p.runId);
+    }
+  }
+
   async stop() {
     this.#getting?.abort();
     await this.processes.stopAll();
     this.#cardsWanted = false;
     this.awake.hold(false);
     clearInterval(this.#tailnetTimer);
+    clearInterval(this.#idleTimer);
     this.speech.close();
     await this.gateway?.close();
     this.gateway = null;
@@ -425,7 +451,14 @@ export class Core {
       },
       used: (name: string) => {
         this.#lastUsed.set(name, Date.now());
+        this.#inFlight.set(name, (this.#inFlight.get(name) ?? 0) + 1);
         this.changed();
+      },
+      done: (name: string) => {
+        this.#lastUsed.set(name, Date.now());
+        const n = (this.#inFlight.get(name) ?? 1) - 1;
+        if (n > 0) this.#inFlight.set(name, n);
+        else this.#inFlight.delete(name);
       },
       unload: async (name: string) => {
         const run = this.runs.find((r) => r.name === name);
@@ -904,6 +937,11 @@ export class Core {
     }
     if ("defaultBinary" in patch) s.defaultBinary = str(patch.defaultBinary);
     if ("oneRun" in patch) s.oneRun = patch.oneRun === true;
+    if ("unloadAfter" in patch) {
+      const n = Number(patch.unloadAfter);
+      if (!Number.isInteger(n) || n < 0) throw new UserError("Minutes are a whole number, 0 for never");
+      s.unloadAfter = n;
+    }
     if ("keepCardsAwake" in patch) {
       s.keepCardsAwake = patch.keepCardsAwake === true;
       this.#holdCards();
