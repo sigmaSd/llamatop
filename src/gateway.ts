@@ -216,6 +216,9 @@ export async function startGateway(
       if (!target) throw new GatewayError(400, 'say which run in "model" (several or none are running)');
     }
     const running = target;
+    // the client gave up while the run started (Stop, a dropped phone): nothing to ask, and nothing left
+    // counted as under way, which would keep the run from ever stopping unused
+    if (res.closed) return;
     runs.used(running.name);
     res.on("close", () => runs.done(running.name));
 

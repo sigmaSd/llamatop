@@ -18,6 +18,7 @@ const port = Number(arg("--port"));
 const key = arg("--api-key");
 const alias = arg("-a");
 const started = Date.now();
+let processing = 0; // the requests under way, for /metrics
 console.log(`fake llama-server for ${alias} on ${port}`);
 if (process.env.FAKE_FAIL) {
   setTimeout(() => {
@@ -43,9 +44,12 @@ createServer((req, res) => {
       "# HELP llamacpp:prompt_tokens_total Number of prompt tokens processed.\n" +
         "llamacpp:prompt_tokens_total 17110\nllamacpp:prompt_seconds_total 12.3643\n" +
         "llamacpp:tokens_predicted_total 573\nllamacpp:tokens_predicted_seconds_total 19.384\n" +
-        "llamacpp:prompt_tokens_seconds 0\nllamacpp:predicted_tokens_seconds 0\nllamacpp:requests_processing 1\n",
+        "llamacpp:prompt_tokens_seconds 0\nllamacpp:predicted_tokens_seconds 0\n" +
+        `llamacpp:requests_processing ${processing}\n`,
     );
   }
+  processing++;
+  res.on("close", () => processing--);
   let body = "";
   req.on("data", (c) => (body += c));
   req.on("end", () => {

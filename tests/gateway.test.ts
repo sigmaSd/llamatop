@@ -105,7 +105,7 @@ spawns(
       expect(core.processes.get(alpha.id)?.phase).toBe("ready");
       // its speed, from /metrics (read every 3 s)
       await new Promise((r) => setTimeout(r, 3500));
-      expect(core.processes.get(alpha.id)?.speed).toEqual({ prompt: 1383.8, predicted: 29.6, busy: 1 });
+      expect(core.processes.get(alpha.id)?.speed).toEqual({ prompt: 1383.8, predicted: 29.6, busy: 0 }); // nothing under way
 
       const s = await ask({ model: "Alpha-Q4_K_M", stream: true, messages: [] });
       expect(s.headers.get("content-type")).toContain("text/event-stream");
@@ -228,6 +228,34 @@ spawns(
       await core.unloadIdle(later + 60 * 60_000);
       expect(core.processes.get(alpha.id)?.phase).toBe("ready");
       await expect(core.setSettings({ unloadAfter: -1 })).rejects.toThrow(/whole number/);
+    } finally {
+      await core.stop();
+    }
+    expect(core.processes.live()).toEqual([]);
+  },
+);
+
+spawns(
+  "gateway: a request given up while its run starts doesn't keep the run from stopping unused",
+  async () => {
+    const { core, alpha, url } = await setup("gw-gone");
+    try {
+      const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      // the client leaves (Stop, a dropped phone) while the run is still loading
+      const leave = new AbortController();
+      const asked = fetch(`${url}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer gw-key" },
+        body: JSON.stringify({ model: "Alpha-Q4_K_M" }),
+        signal: leave.signal,
+      }).catch(() => null);
+      while (core.processes.get(alpha.id)?.phase !== "loading") await wait(10);
+      leave.abort();
+      await asked;
+      while (core.processes.get(alpha.id)?.phase !== "ready") await wait(10);
+      await wait(100); // the gateway goes on once the run is up
+      await core.unloadIdle(Date.now() + 16 * 60_000);
+      expect(core.processes.get(alpha.id)?.phase).toBe("stopped");
     } finally {
       await core.stop();
     }
