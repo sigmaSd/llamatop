@@ -66,6 +66,14 @@ const SHOTS: Shot[] = [
     scrollTo: '[data-f="unload-after"]',
     block: "center",
   },
+  {
+    name: "log-dark",
+    view: { kind: "run", run: "qwen3.5-9b" },
+    theme: "dark",
+    start: ["qwen3.5-9b"],
+    scrollTo: "#log",
+    block: "center",
+  },
 ];
 const WIDTH = 1280,
   HEIGHT = 800,
