@@ -332,7 +332,9 @@ function renderSide() {
           ),
         ]),
   );
-  if (focused) side.querySelector<HTMLElement>(`[data-run="${CSS.escape(focused)}"]`)?.focus();
+  // without scrolling to it: a redraw (each change makes one) mustn't pull the list back to it
+  if (focused)
+    side.querySelector<HTMLElement>(`[data-run="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 }
 
 // ------------------------------------------------------------------ the main column
@@ -362,7 +364,9 @@ function renderMain() {
   if (key) {
     const el = main.querySelector<HTMLInputElement>(`[data-f="${CSS.escape(key)}"]`);
     if (el) {
-      el.focus();
+      // where it is, not scrolled to: the page is redrawn as its log grows, and that pulled the window back
+      // down to a focused button (Copy, above the log) while it was being scrolled up
+      el.focus({ preventScroll: true });
       if (sel && el.setSelectionRange && el.type === "text") el.setSelectionRange(sel[0], sel[1]);
     }
   }
