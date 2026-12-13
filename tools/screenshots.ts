@@ -74,6 +74,13 @@ const SHOTS: Shot[] = [
     scrollTo: "#log",
     block: "center",
   },
+  {
+    name: "guesses-dark",
+    view: { kind: "run", run: "qwen3.8-27b" },
+    theme: "dark",
+    scrollTo: '[data-f="o-ngram"]',
+    block: "center",
+  },
 ];
 const WIDTH = 1280,
   HEIGHT = 800,

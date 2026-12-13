@@ -153,7 +153,16 @@ export function stage(dir: string) {
     run({
       name: "qwen3.8-27b",
       model: files.q27,
-      options: { ctx: 65536, cacheK: "q8_0", cacheV: "q8_0" },
+      options: {
+        ctx: 65536,
+        cacheK: "q8_0",
+        cacheV: "q8_0",
+        device: "Vulkan0",
+        mtp: "on",
+        draftMax: 2,
+        ngram: "ngram-mod",
+        draftSampling: "probabilistic",
+      },
       exclusive: true,
       clients: { pi: false, opencode: true },
     }),
