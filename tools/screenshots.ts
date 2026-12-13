@@ -15,7 +15,7 @@ import { stage } from "./sample.ts";
 interface Shot {
   name: string;
   /** The view to open (app/ui/main.ts View), by run name for a run. */
-  view: { kind: string; run?: string };
+  view: { kind: string; run?: string; model?: string };
   theme: "light" | "dark";
   /** Runs started first (by name). */
   start?: string[];
@@ -36,6 +36,11 @@ const SHOTS: Shot[] = [
   {
     name: "sections-dark",
     view: { kind: "run", run: "qwen3.8-27b" },
+    theme: "dark",
+  },
+  {
+    name: "speech-model-dark",
+    view: { kind: "model", model: "cohere-transcribe-2.0-Q4_K_M.gguf" },
     theme: "dark",
   },
   {
@@ -178,6 +183,9 @@ async function main() {
     const runs = await js<{ id: string; name: string }[]>(
       `fetch("/api/state").then((r) => r.json()).then((s) => s.runs)`,
     );
+    const models = await js<{ path: string; file: string }[]>(
+      `fetch("/api/state").then((r) => r.json()).then((s) => s.models)`,
+    );
     const id = (name: string) => runs.find((r) => r.name === name)?.id;
 
     for (const shot of SHOTS) {
@@ -189,7 +197,11 @@ async function main() {
       }
       win.setContentSize((shot.width ?? WIDTH) * ZOOM, HEIGHT * ZOOM);
       nativeTheme.themeSource = shot.theme; // the page's prefers-color-scheme
-      const view = shot.view.run ? { kind: "run", id: id(shot.view.run) } : { kind: shot.view.kind };
+      const view = shot.view.run
+        ? { kind: "run", id: id(shot.view.run) }
+        : shot.view.model
+          ? { kind: "model", path: models.find((m) => m.file === shot.view.model)?.path }
+          : { kind: shot.view.kind };
       await js(`sessionStorage.setItem("view", ${JSON.stringify(JSON.stringify(view))})`);
       const opened = shot.view.run && shot.open ? { [id(shot.view.run)!]: shot.open } : {};
       await js(`localStorage.setItem("opened", ${JSON.stringify(JSON.stringify(opened))})`);

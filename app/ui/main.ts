@@ -289,29 +289,31 @@ function renderSide() {
       ),
     );
   });
-  const models = state.models
-    .filter((m) => m.kind === "model")
-    .map((m) => {
-      const n = state!.runs.filter((r) => r.model === m.path).length;
-      return h(
-        "button",
-        {
-          class: `item${view.kind === "model" && view.path === m.path ? " on" : ""}`,
-          onclick: () => go({ kind: "model", path: m.path }),
-          title: m.path,
-        },
-        h(
-          "span",
-          { class: "grow" },
-          h("span", { class: "name" }, stem(m.file)),
-          h(
-            "span",
-            { class: "sub" },
-            `${m.quant} · ${GB(m.size)}${m.mmproj.length ? " · vision" : ""}${n ? ` · ${n} run${n > 1 ? "s" : ""}` : ""}`,
-          ),
-        ),
-      );
-    });
+  // the models, then the speech models (speech to text, src/speech.ts): not runs, one of them in use
+  const models = [
+    ...state.models.filter((m) => m.kind === "model"),
+    ...state.models.filter((m) => m.kind === "speech"),
+  ].map((m) => {
+    const n = state!.runs.filter((r) => r.model === m.path).length;
+    const what =
+      m.kind === "speech"
+        ? `speech · ${m.quant} · ${GB(m.size)}${state!.speech?.path === m.path ? " · in use" : ""}`
+        : `${m.quant} · ${GB(m.size)}${m.mmproj.length ? " · vision" : ""}${n ? ` · ${n} run${n > 1 ? "s" : ""}` : ""}`;
+    return h(
+      "button",
+      {
+        class: `item${view.kind === "model" && view.path === m.path ? " on" : ""}`,
+        onclick: () => go({ kind: "model", path: m.path }),
+        title: m.path,
+      },
+      h(
+        "span",
+        { class: "grow" },
+        h("span", { class: "name" }, stem(m.file)),
+        h("span", { class: "sub" }, what),
+      ),
+    );
+  });
   // a run that had the focus keeps it through the redraw (Alt+arrow moves it again)
   const focused = (document.activeElement as HTMLElement | null)?.dataset?.run;
   side.replaceChildren(
@@ -559,7 +561,74 @@ const SAMPLING_NAMES: Record<string, string> = {
   repeatPenalty: "repeat penalty",
 };
 
+/**
+ * A speech model's page: not a run (transcribe.cpp runs it, not llama-server: src/speech.ts), so no New run; whether
+ * it's the one /v1/audio/transcriptions uses, and the language it's told when the app names none.
+ */
+function speechModelView(m: ModelView) {
+  const s = state!;
+  const used = s.speech?.path === m.path;
+  const languages = m.speech?.languages ?? [];
+  const fact = (k: string, v: Kid) => [h("dt", null, k), h("dd", null, v)];
+  return h(
+    "div",
+    null,
+    h("div", { class: "head" }, h("h1", { class: "grow selectable" }, stem(m.file))),
+    h("p", { class: "sub", style: "margin-top: 4px" }, `${m.title} · speech to text`),
+    h("h2", null, "Speech to text"),
+    h(
+      "div",
+      { class: "card" },
+      sw(
+        "Use it for speech to text",
+        used
+          ? `Apps send recordings to the gateway's /v1/audio/transcriptions (OpenAI's), as model "${s.speech!.name}", with the API key.`
+          : s.speech
+            ? `${s.speech.title} is used now: one speech model at a time.`
+            : "No speech model is used now.",
+        used,
+        "speech-use",
+        (on) => act(() => post("settings", { speechModel: on ? m.path : "off" })),
+      ),
+      used
+        ? h(
+            "label",
+            { class: "field", style: "margin-top: 12px; max-width: 320px" },
+            h("span", null, "Language when the app names none"),
+            h("input", {
+              type: "text",
+              "data-f": "speech-language",
+              placeholder: m.speech?.detects ? "the model tells" : (languages[0] ?? "en"),
+              value: s.settings.speechLanguage,
+              onchange: (e: Event) =>
+                act(() => post("settings", { speechLanguage: (e.target as HTMLInputElement).value })),
+            }),
+          )
+        : null,
+      h(
+        "p",
+        { class: "sub", style: "margin-bottom: 0" },
+        "Runs on the processor, so the graphics cards stay the runs'. Loaded on the first request, unloaded after 10 idle minutes. Needs ffmpeg.",
+      ),
+    ),
+    h("h2", null, "What its header says"),
+    h(
+      "dl",
+      { class: "facts card" },
+      ...fact("Architecture", m.arch),
+      ...fact("Quantization", m.quant),
+      ...fact("Size", `${GB(m.size)}${m.parts > 1 ? ` in ${m.parts} parts` : ""}`),
+      ...fact(
+        "Languages",
+        `${languages.join(", ") || "not said"}${m.speech?.detects ? "; tells which one it hears" : ""}`,
+      ),
+      ...fact("File", h("span", { class: "mono" }, m.path)),
+    ),
+  );
+}
+
 function modelView(m: ModelView) {
+  if (m.kind === "speech") return speechModelView(m);
   const runs = state!.runs.filter((r) => r.model === m.path);
   const fact = (k: string, v: Kid) => [h("dt", null, k), h("dd", null, v)];
   return h(
