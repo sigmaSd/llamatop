@@ -10,6 +10,12 @@ if (args.includes("--help")) {
   console.log("--spec-type none,draft-simple,draft-mtp,ngram-simple   type of speculative decoding");
   process.exit(0);
 }
+if (args.includes("--list-devices")) {
+  console.log("Available devices:");
+  console.log("  Vulkan0: AMD Radeon RX 7600 XT (RADV NAVI33) (16368 MiB, 16312 MiB free)");
+  console.log("  Vulkan1: AMD Radeon 780M Graphics (RADV PHOENIX) (15810 MiB, 14102 MiB free)");
+  process.exit(0);
+}
 if (args.includes("--version")) {
   console.error("version: 1.1.0-dev (build 13020, commit 9a3f2c1)\nbuilt with GNU 15.2.1 for Linux x86_64");
   process.exit(0);

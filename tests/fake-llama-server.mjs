@@ -6,6 +6,14 @@
 import { createServer } from "node:http";
 
 const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  console.log("--spec-type none,ngram-simple   type of speculative decoding"); // no draft-mtp: this build can't
+  process.exit(0);
+}
+if (args.includes("--list-devices")) {
+  console.log("Available devices:\n  Vulkan0: Fake GPU (16384 MiB, 16000 MiB free)");
+  process.exit(0);
+}
 if (args.includes("--version")) {
   console.error("version: 9.9.9-fake (build 4242, commit abcdef1)\nbuilt with a test for testing");
   process.exit(0);

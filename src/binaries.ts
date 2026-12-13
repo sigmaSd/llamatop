@@ -2,7 +2,8 @@
 // llama.cpp checkout, where build/bin/llama-server is looked for). Each is asked its version once (per file
 // change): `llama-server --version` prints "version: 1.1.0-dev (build 12823, commit 3ab385146)" and the
 // compiler line, on stderr. Its `--help` says whether it can guess ahead with a model's own layer for it (MTP:
-// `--spec-type draft-mtp`).
+// `--spec-type draft-mtp`). The cards it can use (`--list-devices`) are asked apart, for the builds runs use, once per
+// file change and llamatop start: listing them starts every card's driver, which wakes a sleeping card.
 
 import { spawn } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
@@ -56,8 +57,31 @@ export function parseVersion(out: string): string {
   return out.trim().split("\n")[0]?.slice(0, 80) ?? "";
 }
 
+/** A card a build can use, as `--list-devices` names it: "Vulkan1", "AMD Radeon RX 7600 XT (RADV NAVI33)", its
+ * memory in MiB. */
+export interface Card {
+  name: string;
+  label: string;
+  mib: number;
+}
+
+/** The cards in `llama-server --list-devices`'s output: "  Vulkan1: AMD Radeon RX 7600 XT (RADV NAVI33) (16368
+ * MiB, 325 MiB free)", one a line after "Available devices:". */
+export function parseDevices(out: string): Card[] {
+  const cards: Card[] = [];
+  for (const line of out.split("\n")) {
+    const m = line.match(/^\s+([\w.-]+):\s+(.+?)\s+\((\d+) MiB, \d+ MiB free\)\s*$/);
+    if (m) cards.push({ name: m[1], label: m[2], mib: Number(m[3]) });
+  }
+  return cards;
+}
+
 /** What `path args` prints (stdout and stderr), its exit code, or why it couldn't run. */
-function ask(path: string, args: string[]): Promise<{ out: string; code: number | null; error: string }> {
+function ask(
+  path: string,
+  args: string[],
+  timeout = 5000,
+): Promise<{ out: string; code: number | null; error: string }> {
   return new Promise((resolve) => {
     let out = "";
     let child;
@@ -66,7 +90,7 @@ function ask(path: string, args: string[]): Promise<{ out: string; code: number 
     } catch (e) {
       return resolve({ out, code: null, error: (e as Error).message });
     }
-    const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
+    const timer = setTimeout(() => child.kill("SIGKILL"), timeout);
     child.stdout.on("data", (b: Buffer) => (out += b));
     child.stderr.on("data", (b: Buffer) => (out += b));
     child.on("error", (e) => {
@@ -95,6 +119,59 @@ async function askVersion(path: string): Promise<{ ok: boolean; version: string;
 /** Asks each binary its version, remembering the answers by path and modification time. */
 export class Binaries {
   #known = new Map<string, { mtime: number; ok: boolean; version: string; mtp: boolean }>();
+  #cards = new Map<string, { mtime: number; cards: Card[] | null }>();
+  #asking = new Map<string, Promise<void>>();
+
+  /**
+   * What a build a run names says of itself (version, MTP), when it's not one of list()'s (a run can name any
+   * file): as last asked, null when the file isn't there, undefined while it's being asked; `asked` is called once
+   * the answer is in. The answers are list()'s own, by path and modification time.
+   */
+  about(path: string, asked: () => void): { ok: boolean; version: string; mtp: boolean } | null | undefined {
+    let mtime = -1;
+    try {
+      mtime = statSync(path).mtimeMs;
+    } catch {
+      return null;
+    }
+    const k = this.#known.get(path);
+    if (k && k.mtime === mtime) return k;
+    const key = `version:${path}`;
+    if (!this.#asking.has(key)) {
+      const job = askVersion(path).then((v) => {
+        this.#known.set(path, { mtime, ...v });
+        this.#asking.delete(key);
+        asked();
+      });
+      this.#asking.set(key, job);
+    }
+    return undefined;
+  }
+
+  /**
+   * The cards `path` can use, as last asked: null when it couldn't say (it didn't run, or listed none), undefined
+   * when not asked yet for this file; then it is asked, and `asked` is called once the answer is in.
+   */
+  cards(path: string, asked: () => void): Card[] | null | undefined {
+    let mtime = -1;
+    try {
+      mtime = statSync(path).mtimeMs;
+    } catch {
+      return null;
+    }
+    const k = this.#cards.get(path);
+    if (k && k.mtime === mtime) return k.cards;
+    if (!this.#asking.has(path)) {
+      const job = ask(path, ["--list-devices"], 30_000).then((r) => {
+        const cards = r.error ? [] : parseDevices(r.out);
+        this.#cards.set(path, { mtime, cards: cards.length ? cards : null });
+        this.#asking.delete(path);
+        asked();
+      });
+      this.#asking.set(path, job);
+    }
+    return undefined;
+  }
 
   async list(extra: string[]): Promise<Binary[]> {
     const found = onPath();

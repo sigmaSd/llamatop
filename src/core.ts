@@ -708,13 +708,21 @@ export class Core {
 
   /** What the run's model and build can do that its flags don't say (src/runs.ts runArgs). */
   can(run: Run): Can {
-    const bin = this.binaryFor(run);
     return {
       mtp:
         (this.model(run.model)?.mtp ?? 0) > 0 &&
         !this.#noMtp.has(run.model) &&
-        (this.binaries.find((b) => b.path === bin)?.mtp ?? false),
+        this.#build(run)?.mtp === true,
     };
+  }
+
+  /**
+   * What the run's build says of itself: one of Settings' builds, or any other file the run names (asked once, by
+   * path and modification time); undefined while that's being asked, null when the file isn't there.
+   */
+  #build(run: Run) {
+    const bin = this.binaryFor(run);
+    return this.binaries.find((b) => b.path === bin) ?? this.#builds.about(bin, () => this.changed());
   }
 
   /**
@@ -1058,6 +1066,10 @@ export class Core {
           command: commandLine(run, this.binaryFor(run), { ...this.can(run), cacheRam: cacheRam?.mib }),
           cacheRam,
           mtp: this.can(run).mtp === true,
+          // whether its build has said what it can do yet (a build not in Settings is asked as it's first shown)
+          buildKnown: this.#build(run) !== undefined,
+          // the cards its build can use, for the form's picker (undefined: being asked; null: it couldn't say)
+          cards: this.#builds.cards(this.binaryFor(run), () => this.changed()),
           mapped: mapped(run),
           guesses: this.guesses(run),
           // what llama.cpp uses for an option the run leaves empty, when the model's file says (else its own)
