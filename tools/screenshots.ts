@@ -23,12 +23,34 @@ interface Shot {
   scrollTo?: string;
   /** Where the element goes: the top (default) or the middle. */
   block?: "start" | "center";
+  /** The window's width for this one (WIDTH otherwise). */
+  width?: number;
+  /** The run page's sections open in it (app/ui/main.ts section), by key; none by default. */
+  open?: string[];
 }
 const SHOTS: Shot[] = [
   { name: "run-dark", view: { kind: "run", run: "qwen3.5-9b" }, theme: "dark", start: ["qwen3.5-9b"] },
   { name: "run-light", view: { kind: "run", run: "qwen3.5-9b" }, theme: "light" },
   { name: "fit-dark", view: { kind: "run", run: "qwen3.8-27b" }, theme: "dark" },
   { name: "fit-light", view: { kind: "run", run: "qwen3.8-27b" }, theme: "light" },
+  {
+    name: "sections-dark",
+    view: { kind: "run", run: "qwen3.8-27b" },
+    theme: "dark",
+  },
+  {
+    name: "wide-dark",
+    view: { kind: "run", run: "qwen3.5-9b" },
+    theme: "dark",
+    start: ["qwen3.5-9b"],
+    open: ["speed"],
+    width: 1800,
+  },
+  {
+    name: "sections-light",
+    view: { kind: "run", run: "qwen3.8-27b" },
+    theme: "light",
+  },
   { name: "memory-dark", view: { kind: "run", run: "gemma-4-26b" }, theme: "dark", scrollTo: "#memory" },
   {
     name: "where-dark",
@@ -78,8 +100,25 @@ const SHOTS: Shot[] = [
     name: "guesses-dark",
     view: { kind: "run", run: "qwen3.8-27b" },
     theme: "dark",
-    scrollTo: '[data-f="o-ngram"]',
+    scrollTo: ".card.guess",
     block: "center",
+    open: ["speed"],
+  },
+  {
+    name: "guesses-light",
+    view: { kind: "run", run: "qwen3.8-27b" },
+    theme: "light",
+    scrollTo: ".card.guess",
+    block: "center",
+    open: ["speed"],
+  },
+  {
+    name: "cards-pick-dark",
+    view: { kind: "run", run: "qwen3.8-27b" },
+    theme: "dark",
+    scrollTo: ".card.cards",
+    block: "center",
+    open: ["memory"],
   },
 ];
 const WIDTH = 1280,
@@ -148,9 +187,12 @@ async function main() {
         );
         await sleep(2500); // loaded, its log written, a speed read from /metrics
       }
+      win.setContentSize((shot.width ?? WIDTH) * ZOOM, HEIGHT * ZOOM);
       nativeTheme.themeSource = shot.theme; // the page's prefers-color-scheme
       const view = shot.view.run ? { kind: "run", id: id(shot.view.run) } : { kind: shot.view.kind };
       await js(`sessionStorage.setItem("view", ${JSON.stringify(JSON.stringify(view))})`);
+      const opened = shot.view.run && shot.open ? { [id(shot.view.run)!]: shot.open } : {};
+      await js(`localStorage.setItem("opened", ${JSON.stringify(JSON.stringify(opened))})`);
       await win.loadURL(`${origin}/`);
       await sleep(2000); // the state read, the fit asked, transitions settled
       if (shot.scrollTo)

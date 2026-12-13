@@ -10,7 +10,14 @@
 import "./desktop.ts";
 import type { Core } from "../../src/core.ts";
 import type { Fit } from "../../src/fit.ts";
-import { CACHE_RAM_FLOOR, CACHE_RAM_HEADROOM, CACHE_RAM_MAX, OPTIONS, type Option } from "../../src/runs.ts";
+import {
+  CACHE_RAM_FLOOR,
+  CACHE_RAM_HEADROOM,
+  CACHE_RAM_MAX,
+  OPTIONS,
+  type Option,
+  splitArgs,
+} from "../../src/runs.ts";
 import { isHostBuffer } from "../../src/processes.ts";
 import { encode } from "uqr";
 
@@ -50,6 +57,7 @@ function h<K extends keyof HTMLElementTagNameMap>(
 const ICONS: Record<string, string> = {
   play: '<path d="M7 5v14l11-7z"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
+  chevron: '<path d="m9 6 6 6-6 6"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
@@ -348,6 +356,7 @@ function renderMain() {
   const sel =
     key && focused && "selectionStart" in focused ? [focused.selectionStart, focused.selectionEnd] : null;
   const scroll = main.scrollTop;
+  const sideScroll = main.querySelector(".runside")?.scrollTop ?? 0;
   let content: Node;
   if (view.kind === "run") {
     const run = state.runs.find((r) => r.id === (view as { id: string }).id);
@@ -360,7 +369,10 @@ function renderMain() {
   else if (view.kind === "clients") content = clientsView();
   else content = homeView();
   main.replaceChildren(content);
+  main.classList.toggle("wide", view.kind === "run");
   main.scrollTop = scroll;
+  const side = main.querySelector(".runside");
+  if (side) side.scrollTop = sideScroll;
   if (key) {
     const el = main.querySelector<HTMLInputElement>(`[data-f="${CSS.escape(key)}"]`);
     if (el) {
@@ -744,14 +756,14 @@ function optionField(run: RunView, o: Option) {
   if (o.kind === "switch") {
     return h(
       "label",
-      { class: "switch", title: o.flag },
+      { class: "switch", title: `${o.help}\n${o.flag}` },
       h("input", {
         type: "checkbox",
         "data-f": `o-${o.key}`,
         checked: v === true,
         onchange: (e: Event) => save((e.target as HTMLInputElement).checked),
       }),
-      h("span", null, o.label, h("small", null, o.help)),
+      h("span", null, o.label, h("small", { class: "one" }, o.help)),
     );
   }
   let input: HTMLElement;
@@ -778,12 +790,305 @@ function optionField(run: RunView, o: Option) {
     own !== undefined ? "Empty: the model's own, from its file" : "",
     worked ? cacheRamNote(worked) : "",
   ].filter(Boolean);
+  // the help shows while the field is being changed (style.css .field:focus-within), and as its tooltip
   return h(
     "label",
-    { class: "field", title: o.flag },
+    { class: isSet(v) ? "field set" : "field", title: [help.join(". "), o.flag].filter(Boolean).join("\n") },
     h("span", null, o.label),
     input,
     help.length ? h("small", null, help.join(". ")) : null,
+  );
+}
+
+/** An option the run sets (its flag passed), not left to llama.cpp. */
+const isSet = (v: unknown) => v !== undefined && v !== null && v !== "" && v !== false;
+
+/** The open sections of each run's page, by run id: kept for next time (this window's storage). */
+const opened: Record<string, string[]> = (() => {
+  try {
+    return (JSON.parse(localStorage.getItem("opened") ?? "{}") as Record<string, string[]>) ?? {};
+  } catch {
+    return {};
+  }
+})();
+/** Sections showing all their options, not only those set, by run and section; until the section is folded. */
+const showAll = new Set<string>();
+/** Fields a section has shown since it was opened: they stay while it's open, even emptied. */
+const shown = new Map<string, Set<string>>();
+
+/**
+ * One section of a run's page: a heading that folds it, with what's set in it in one line, so the whole run reads at
+ * a glance and only the part being changed takes room.
+ */
+function section(run: RunView, key: string, title: string, summary: string, ...body: Kid[]) {
+  const open = opened[run.id]?.includes(key) ?? false;
+  const box = h(
+    "section",
+    { class: open ? "sec open" : "sec" },
+    h(
+      "h2",
+      null,
+      h(
+        "button",
+        {
+          type: "button",
+          "data-f": `sec-${key}`,
+          "aria-expanded": String(open),
+          onclick: () => {
+            const now = !box.classList.contains("open");
+            const list = (opened[run.id] ?? []).filter((k) => k !== key);
+            opened[run.id] = now ? [...list, key] : list;
+            if (!opened[run.id].length) delete opened[run.id];
+            localStorage.setItem("opened", JSON.stringify(opened));
+            if (!now) {
+              showAll.delete(`${run.id}:${key}`);
+              shown.delete(`${run.id}:${key}`);
+            }
+            renderMain();
+          },
+        },
+        h("span", { class: "name" }, title),
+        h("span", { class: "sum" }, summary),
+        icon("chevron"),
+      ),
+    ),
+    open ? h("div", { class: "body" }, ...body) : null,
+  );
+  return box;
+}
+
+/** Fields always shown in their section, set or not: the ones most runs change. */
+const KEY_FIELDS = new Set(["ctx", "device", "reasoning", "temp"]);
+
+/** A section's option fields: those the run sets and the key ones, the rest behind Show all. */
+function optionFields(run: RunView, key: string, list: Option[]) {
+  const id = `${run.id}:${key}`;
+  const all = showAll.has(id);
+  const seen = shown.get(id) ?? new Set<string>();
+  const show = list.filter(
+    (o) => all || isSet(run.options[o.key]) || KEY_FIELDS.has(o.key) || seen.has(o.key),
+  );
+  for (const o of show) seen.add(o.key);
+  shown.set(id, seen);
+  const hidden = list.length - show.length;
+  return [
+    show.length ? h("div", { class: "grid" }, ...show.map((o) => optionField(run, o))) : null,
+    hidden || all
+      ? h(
+          "button",
+          {
+            type: "button",
+            class: "more",
+            "data-f": `all-${key}`,
+            onclick: () => {
+              if (all) {
+                showAll.delete(id);
+                shown.delete(id);
+              } else showAll.add(id);
+              renderMain();
+            },
+          },
+          all ? "Show only the ones set" : `Show all ${list.length} options`,
+        )
+      : null,
+  ];
+}
+
+/** What a set option says in a section's summary line. */
+function brief(o: Option, v: unknown) {
+  if (o.kind === "switch") return o.label.toLowerCase();
+  if (o.key === "ctx") return `${Number(v).toLocaleString("en")} ctx`;
+  if (o.key === "device") return v === "none" ? "no card" : String(v);
+  if (o.key === "cacheK" || o.key === "cacheV") return `${o.key === "cacheK" ? "K" : "V"} ${String(v)}`;
+  return `${o.label.replace(/ \(.*\)$/, "").toLowerCase()} ${String(v)}`;
+}
+
+/** Speed's guessing ahead in a few words, as guessBlock shows it. */
+function guessBrief(run: RunView) {
+  const auto = run.options.mtp === undefined || run.options.mtp === "auto";
+  const kind = String(run.options.ngram ?? "");
+  const mtpOn = run.options.mtp === "on" || (auto && run.mtp);
+  if (!mtpOn && !kind) return "no guessing";
+  const parts = [mtpOn && kind ? `MTP + ${kind}` : mtpOn ? "MTP" : kind];
+  if (mtpOn && isSet(run.options.draftMax)) parts.push(`${String(run.options.draftMax)} ahead`);
+  if (isSet(run.options.draftSampling)) parts.push(String(run.options.draftSampling));
+  return parts.join(", ");
+}
+
+/** A section's summary: what the run sets in it, or what it leaves to llama.cpp. */
+function optionsBrief(run: RunView, list: Option[], none: string) {
+  const set = list.filter((o) => isSet(run.options[o.key])).map((o) => brief(o, run.options[o.key]));
+  return set.length ? set.join(" · ") : none;
+}
+
+/** The fields drawn in the guessing-ahead block (guessBlock), not in Speed's grid. */
+const GUESS = new Set(["mtp", "draftMax", "ngram", "draftSampling"]);
+const option = (key: string) => OPTIONS.find((o) => o.key === key)!;
+type GuessMode = "off" | "mtp" | "rep" | "both";
+const GUESS_MODES: [GuessMode, string, string][] = [
+  ["off", "Off", "Each word is written one at a time."],
+  [
+    "mtp",
+    "Model (MTP)",
+    "The model's guessing layer guesses a few words and checks them at once: faster (Qwen 3.8 27B twice, Qwen4 1.3×), a little more card memory.",
+  ],
+  [
+    "rep",
+    "Repeats",
+    "Guesses the next words from what the conversation already said (code, files read back): no card memory needed.",
+  ],
+  [
+    "both",
+    "Both",
+    "The model's guessing layer, and guesses from repeats where the conversation repeats itself.",
+  ],
+];
+
+/**
+ * Speed's guessing ahead, as one choice: off, the model's own layer (MTP), repeats (an n-gram type), or both, the
+ * one --spec-type src/runs.ts runArgs passes; then only the fields that choice uses. MTP left at auto (a run never
+ * set) shows as it runs: on when the model and build can.
+ */
+function guessBlock(run: RunView) {
+  const auto = run.options.mtp === undefined || run.options.mtp === "auto";
+  const kind = String(run.options.ngram ?? "");
+  const mtpOn = run.options.mtp === "on" || (auto && run.mtp);
+  const mode: GuessMode = mtpOn ? (kind ? "both" : "mtp") : kind ? "rep" : "off";
+  const usesMtp = mode === "mtp" || mode === "both";
+  const usesRepeats = mode === "rep" || mode === "both";
+  const pick = (m: GuessMode) => {
+    const options: Record<string, unknown> = {
+      ...run.options,
+      mtp: m === "mtp" || m === "both" ? "on" : "off",
+      ngram: m === "rep" || m === "both" ? kind || "ngram-mod" : "",
+    };
+    void update(run, { options });
+  };
+  const notes = [GUESS_MODES.find(([m]) => m === mode)![2]];
+  if (usesMtp && auto) notes.push("On by itself: the model and the build have the layer for it.");
+  let typed = false;
+  try {
+    typed = splitArgs(run.extraArgs).includes("--spec-type");
+  } catch {
+    // an unclosed quote: saving the extra args says so
+  }
+  const ngram = option("ngram");
+  return h(
+    "div",
+    { class: "card guess" },
+    h("span", { class: "title" }, "Guessing ahead"),
+    h(
+      "div",
+      { class: "seg", role: "group", "aria-label": "Guessing ahead" },
+      ...GUESS_MODES.map(([m, label]) =>
+        h(
+          "button",
+          {
+            type: "button",
+            class: m === mode ? "on" : undefined,
+            "data-f": `guess-${m}`,
+            onclick: () => pick(m),
+          },
+          label,
+        ),
+      ),
+    ),
+    h("small", null, notes.join(" ")),
+    usesMtp && !run.mtp && run.buildKnown
+      ? h(
+          "p",
+          { class: "note warn" },
+          "llamatop finds no guessing layer in this model, or this build can't use it: the run may not start with MTP on.",
+        )
+      : null,
+    typed
+      ? h(
+          "p",
+          { class: "note warn" },
+          "--spec-type is typed in Anything else below: that one is passed, not this choice.",
+        )
+      : null,
+    mode === "off"
+      ? null
+      : h(
+          "div",
+          { class: "grid" },
+          usesMtp ? optionField(run, option("draftMax")) : null,
+          usesRepeats
+            ? h(
+                "label",
+                { class: "field set", title: ngram.flag },
+                h("span", null, "Kind of repeats"),
+                h(
+                  "select",
+                  {
+                    "data-f": "o-ngram",
+                    onchange: (e: Event) =>
+                      update(run, {
+                        options: { ...run.options, ngram: (e.target as HTMLSelectElement).value },
+                      }),
+                  },
+                  ...ngram.choices!.map((c) => h("option", { value: c, selected: kind === c }, c)),
+                ),
+                h("small", null, "How repeats are found; mod suits most."),
+              )
+            : null,
+          optionField(run, option("draftSampling")),
+        ),
+  );
+}
+
+/**
+ * Memory's cards, as boxes to tick from what the run's build lists (`--list-devices`, src/binaries.ts): none
+ * ticked, llama.cpp uses them all; "The computer only" is -dev none. A card the build doesn't list stays shown,
+ * ticked, until it's unticked.
+ */
+function cardsBlock(run: RunView, cards: NonNullable<RunView["cards"]>) {
+  const value = String(run.options.device ?? "");
+  const chosen = value
+    .split(",")
+    .map((n) => n.trim())
+    .filter(Boolean);
+  const save = (next: string[]) => update(run, { options: { ...run.options, device: next.join(",") } });
+  const toggle = (name: string, on: boolean) =>
+    save(on ? [...chosen.filter((n) => n !== "none"), name] : chosen.filter((n) => n !== name));
+  const box = (name: string, label: Kid, detail: string) =>
+    h(
+      "label",
+      { class: "pick" },
+      h("input", {
+        type: "checkbox",
+        "data-f": `card-${name}`,
+        checked: chosen.includes(name),
+        onchange: (e: Event) => toggle(name, (e.target as HTMLInputElement).checked),
+      }),
+      h("span", null, h("strong", null, name), " ", label, h("small", null, detail)),
+    );
+  const unknown = chosen.filter((n) => n !== "none" && !cards.some((c) => c.name === n));
+  return h(
+    "div",
+    { class: "card cards", title: option("device").flag },
+    h("span", { class: "title" }, "Cards"),
+    ...cards.map((c) => box(c.name, c.label, ` · ${mib(c.mib)}`)),
+    ...unknown.map((n) => box(n, "", " · not listed by this build")),
+    h(
+      "label",
+      { class: "pick" },
+      h("input", {
+        type: "checkbox",
+        "data-f": "card-none",
+        checked: chosen.includes("none"),
+        onchange: (e: Event) => save((e.target as HTMLInputElement).checked ? ["none"] : []),
+      }),
+      h("span", null, "The computer only", h("small", null, " · no card: slow, but leaves the cards free")),
+    ),
+    h(
+      "small",
+      null,
+      chosen.length
+        ? "Only the ticked ones are used."
+        : "None ticked: llama.cpp uses them all. Listed once by this build (asking wakes the cards).",
+    ),
   );
 }
 
@@ -906,238 +1211,320 @@ function runView(run: RunView) {
 
   const groups = [...new Set(OPTIONS.map((o) => o.group))];
 
+  // two columns where the window is wide (style.css .runpage): what's changed on the left, what it does (memory,
+  // command, log) on the right, staying in view while the left one scrolls; one column, in that order, otherwise
   return h(
     "div",
-    null,
+    { class: "runpage" },
     h(
       "div",
-      { class: "head" },
-      h("input", {
-        type: "text",
-        class: "title",
-        "data-f": "name",
-        value: run.name,
-        title: "The run's name: the model id pi and opencode ask for",
-        onchange: (e: Event) => update(run, { name: (e.target as HTMLInputElement).value }),
-      }),
+      { class: "runcol" },
       h(
-        "button",
-        {
-          class: "ghost",
-          title: "Duplicate: the same run under another name",
-          onclick: () => duplicate(run),
-        },
-        icon("dup"),
-        "Duplicate",
-      ),
-      h(
-        "button",
-        {
-          class: "ghost danger",
-          title: "Delete this run (the model file stays)",
-          onclick: () => {
-            if (!confirm(`Delete the run "${run.name}"? The model file stays where it is.`)) return;
-            void act(() => post("run-delete", { id: run.id })).then(() => go({ kind: "home" }));
+        "div",
+        { class: "head" },
+        h("input", {
+          type: "text",
+          class: "title",
+          "data-f": "name",
+          value: run.name,
+          title: "The run's name: the model id pi and opencode ask for",
+          onchange: (e: Event) => update(run, { name: (e.target as HTMLInputElement).value }),
+        }),
+        h(
+          "button",
+          {
+            class: "ghost",
+            title: "Duplicate: the same run under another name",
+            onclick: () => duplicate(run),
           },
-        },
-        icon("trash"),
+          icon("dup"),
+          "Duplicate",
+        ),
+        h(
+          "button",
+          {
+            class: "ghost danger",
+            title: "Delete this run (the model file stays)",
+            onclick: () => {
+              if (!confirm(`Delete the run "${run.name}"? The model file stays where it is.`)) return;
+              void act(() => post("run-delete", { id: run.id })).then(() => go({ kind: "home" }));
+            },
+          },
+          icon("trash"),
+        ),
       ),
-    ),
-    liveView(run),
+      liveView(run),
 
-    h("h2", null, "Model"),
-    h(
-      "div",
-      { class: "grid two" },
-      h(
-        "label",
-        { class: "field" },
-        h("span", null, "Model file"),
+      section(
+        run,
+        "model",
+        "Model",
+        [
+          model ? stem(model.file) : `missing: ${shortPath(run.model)}`,
+          run.mmproj ? "vision" : "",
+          run.loras.length ? `${run.loras.length} LoRA` : "",
+          run.binary ? shortPath(run.binary).split("/").slice(-2).join("/") : "default build",
+        ]
+          .filter(Boolean)
+          .join(" · "),
         h(
-          "select",
-          {
-            "data-f": "model",
-            onchange: (e: Event) => update(run, { model: (e.target as HTMLSelectElement).value }),
-          },
-          run.missing
-            ? h("option", { value: run.model, selected: true }, `missing: ${shortPath(run.model)}`)
-            : null,
-          ...models.map((m) =>
-            h("option", { value: m.path, selected: m.path === run.model }, `${stem(m.file)} · ${GB(m.size)}`),
-          ),
-        ),
-      ),
-      h(
-        "label",
-        { class: "field" },
-        h("span", null, "Vision (mmproj)"),
-        h(
-          "select",
-          {
-            "data-f": "mmproj",
-            onchange: (e: Event) => update(run, { mmproj: (e.target as HTMLSelectElement).value }),
-          },
-          h("option", { value: "" }, "none"),
-          ...mmprojs.map((m) =>
+          "div",
+          { class: "grid two" },
+          h(
+            "label",
+            { class: "field" },
+            h("span", null, "Model file"),
             h(
-              "option",
-              { value: m.path, selected: m.path === run.mmproj },
-              `${near.has(m.path) ? "" : "elsewhere: "}${m.file} (${m.title})`,
+              "select",
+              {
+                "data-f": "model",
+                onchange: (e: Event) => update(run, { model: (e.target as HTMLSelectElement).value }),
+              },
+              run.missing
+                ? h("option", { value: run.model, selected: true }, `missing: ${shortPath(run.model)}`)
+                : null,
+              ...models.map((m) =>
+                h(
+                  "option",
+                  { value: m.path, selected: m.path === run.model },
+                  `${stem(m.file)} · ${GB(m.size)}`,
+                ),
+              ),
+            ),
+          ),
+          h(
+            "label",
+            { class: "field" },
+            h("span", null, "Vision (mmproj)"),
+            h(
+              "select",
+              {
+                "data-f": "mmproj",
+                onchange: (e: Event) => update(run, { mmproj: (e.target as HTMLSelectElement).value }),
+              },
+              h("option", { value: "" }, "none"),
+              ...mmprojs.map((m) =>
+                h(
+                  "option",
+                  { value: m.path, selected: m.path === run.mmproj },
+                  `${near.has(m.path) ? "" : "elsewhere: "}${m.file} (${m.title})`,
+                ),
+              ),
+            ),
+          ),
+          h(
+            "label",
+            { class: "field" },
+            h("span", null, "llama.cpp build"),
+            h(
+              "select",
+              {
+                "data-f": "binary",
+                onchange: (e: Event) => update(run, { binary: (e.target as HTMLSelectElement).value }),
+              },
+              h("option", { value: "" }, `default: ${shortPath(s.defaultBinary)}`),
+              ...s.binaries.map((b) =>
+                h(
+                  "option",
+                  { value: b.path, selected: b.path === run.binary },
+                  `${shortPath(b.path)} — ${b.version}`,
+                ),
+              ),
+              run.binary && !s.binaries.some((b) => b.path === run.binary)
+                ? h(
+                    "option",
+                    { value: run.binary, selected: true },
+                    `${shortPath(run.binary)} (not in Settings)`,
+                  )
+                : null,
             ),
           ),
         ),
+        adapters.length
+          ? h(
+              "div",
+              { class: "field", style: "margin-top: 10px" },
+              h("span", null, "LoRA adapters"),
+              ...adapters.map((a) =>
+                sw(a.file, shortPath(a.dir), run.loras.includes(a.path), `lora-${a.path}`, (on) =>
+                  update(run, { loras: on ? [...run.loras, a.path] : run.loras.filter((l) => l !== a.path) }),
+                ),
+              ),
+            )
+          : null,
       ),
-      h(
-        "label",
-        { class: "field" },
-        h("span", null, "llama.cpp build"),
+
+      ...groups.map((g) => {
+        const list = OPTIONS.filter(
+          (o) => o.group === g && !GUESS.has(o.key) && !(o.key === "device" && run.cards),
+        );
+        const none =
+          g === "Sampling" && run.defaults && Object.keys(run.defaults).length
+            ? "the model's own"
+            : g === "Chat"
+              ? "the chat template's"
+              : "llama.cpp's own";
+        const summary =
+          g === "Speed"
+            ? [guessBrief(run), optionsBrief(run, list, "")].filter(Boolean).join(" · ")
+            : g === "Memory" && run.cards
+              ? optionsBrief(
+                  run,
+                  OPTIONS.filter((o) => o.group === g),
+                  none,
+                )
+              : optionsBrief(run, list, none);
+        return section(
+          run,
+          g.toLowerCase(),
+          g,
+          summary,
+          g === "Memory" && run.cards ? cardsBlock(run, run.cards) : null,
+          g === "Speed" ? guessBlock(run) : null,
+          ...optionFields(run, g.toLowerCase(), list),
+        );
+      }),
+
+      section(
+        run,
+        "more",
+        "More",
+        [
+          run.onDemand ? "starts on request" : "started by hand",
+          run.exclusive ? "exclusive" : "",
+          run.clients.pi && run.clients.opencode
+            ? "in pi and opencode"
+            : run.clients.pi
+              ? "in pi"
+              : run.clients.opencode
+                ? "in opencode"
+                : "in neither pi nor opencode",
+          run.extraArgs.trim() ? "extra arguments" : "",
+          Object.keys(run.env).length ? `${Object.keys(run.env).length} environment` : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        h("h3", null, "Anything else"),
         h(
-          "select",
-          {
-            "data-f": "binary",
-            onchange: (e: Event) => update(run, { binary: (e.target as HTMLSelectElement).value }),
-          },
-          h("option", { value: "" }, `default: ${shortPath(s.defaultBinary)}`),
-          ...s.binaries.map((b) =>
-            h(
-              "option",
-              { value: b.path, selected: b.path === run.binary },
-              `${shortPath(b.path)} — ${b.version}`,
-            ),
-          ),
-          run.binary && !s.binaries.some((b) => b.path === run.binary)
-            ? h("option", { value: run.binary, selected: true }, `${shortPath(run.binary)} (not in Settings)`)
-            : null,
+          "label",
+          { class: "field" },
+          h("span", null, "Extra arguments (as in a shell)"),
+          h("input", {
+            type: "text",
+            class: "mono",
+            "data-f": "extra",
+            value: run.extraArgs,
+            placeholder: "--override-kv tokenizer.ggml.add_bos_token=bool:false",
+            onchange: (e: Event) => update(run, { extraArgs: (e.target as HTMLInputElement).value }),
+          }),
         ),
-      ),
-    ),
-    adapters.length
-      ? h(
+        h(
           "div",
           { class: "field", style: "margin-top: 10px" },
-          h("span", null, "LoRA adapters"),
-          ...adapters.map((a) =>
-            sw(a.file, shortPath(a.dir), run.loras.includes(a.path), `lora-${a.path}`, (on) =>
-              update(run, { loras: on ? [...run.loras, a.path] : run.loras.filter((l) => l !== a.path) }),
-            ),
+          h("span", null, "Environment"),
+          envEditor(run),
+        ),
+
+        h("h3", null, "When it runs"),
+        h(
+          "div",
+          { class: "grid two" },
+          sw(
+            "Start on request",
+            "When pi or opencode asks for it through the gateway",
+            run.onDemand,
+            "onDemand",
+            (on) => update(run, { onDemand: on }),
           ),
-        )
-      : null,
+          sw(
+            "Exclusive",
+            s.settings.oneRun
+              ? "Every run stops the others already: One run at a time is on in Settings"
+              : "Stops the other runs when it starts (big models that don't fit together)",
+            run.exclusive,
+            "exclusive",
+            (on) => update(run, { exclusive: on }),
+          ),
+        ),
 
-    h("h2", null, "Memory use"),
-    memoryView(run),
-
-    ...groups
-      .map((g) => [
-        h("h2", null, g),
-        h("div", { class: "grid" }, ...OPTIONS.filter((o) => o.group === g).map((o) => optionField(run, o))),
-      ])
-      .flat(),
-
-    h("h2", null, "Anything else"),
-    h(
-      "label",
-      { class: "field" },
-      h("span", null, "Extra arguments (as in a shell)"),
-      h("input", {
-        type: "text",
-        class: "mono",
-        "data-f": "extra",
-        value: run.extraArgs,
-        placeholder: "--override-kv tokenizer.ggml.add_bos_token=bool:false",
-        onchange: (e: Event) => update(run, { extraArgs: (e.target as HTMLInputElement).value }),
-      }),
-    ),
-    h("div", { class: "field", style: "margin-top: 10px" }, h("span", null, "Environment"), envEditor(run)),
-
-    h("h2", null, "When it runs"),
-    h(
-      "div",
-      { class: "grid two" },
-      sw(
-        "Start on request",
-        "When pi or opencode asks for it through the gateway",
-        run.onDemand,
-        "onDemand",
-        (on) => update(run, { onDemand: on }),
-      ),
-      sw(
-        "Exclusive",
-        s.settings.oneRun
-          ? "Every run stops the others already: One run at a time is on in Settings"
-          : "Stops the other runs when it starts (big models that don't fit together)",
-        run.exclusive,
-        "exclusive",
-        (on) => update(run, { exclusive: on }),
+        h("h3", null, "pi and opencode"),
+        h(
+          "div",
+          { class: "grid two" },
+          sw("In pi", `As ${s.settings.providerId}/${run.name}`, run.clients.pi, "c-pi", (on) =>
+            update(run, { clients: { pi: on } }),
+          ),
+          sw(
+            "In opencode",
+            `As ${s.settings.providerId}/${run.name}`,
+            run.clients.opencode,
+            "c-opencode",
+            (on) => update(run, { clients: { opencode: on } }),
+          ),
+          sw(
+            "Calls tools",
+            "Told to clients (guessed from the chat template)",
+            run.caps.tools,
+            "cap-tools",
+            (on) => update(run, { caps: { tools: on } }),
+          ),
+          sw(
+            "Thinks",
+            "Told to clients (guessed from the chat template)",
+            run.caps.reasoning,
+            "cap-reasoning",
+            (on) => update(run, { caps: { reasoning: on } }),
+          ),
+        ),
+        clientStatus(run),
       ),
     ),
-
-    h("h2", null, "pi and opencode"),
     h(
       "div",
-      { class: "grid two" },
-      sw("In pi", `As ${s.settings.providerId}/${run.name}`, run.clients.pi, "c-pi", (on) =>
-        update(run, { clients: { pi: on } }),
-      ),
-      sw("In opencode", `As ${s.settings.providerId}/${run.name}`, run.clients.opencode, "c-opencode", (on) =>
-        update(run, { clients: { opencode: on } }),
-      ),
-      sw(
-        "Calls tools",
-        "Told to clients (guessed from the chat template)",
-        run.caps.tools,
-        "cap-tools",
-        (on) => update(run, { caps: { tools: on } }),
-      ),
-      sw(
-        "Thinks",
-        "Told to clients (guessed from the chat template)",
-        run.caps.reasoning,
-        "cap-reasoning",
-        (on) => update(run, { caps: { reasoning: on } }),
-      ),
-    ),
-    clientStatus(run),
+      { class: "runside" },
+      h("h2", null, "Memory use"),
+      memoryView(run),
 
-    h("h2", null, "Command"),
-    h(
-      "div",
-      { class: "command" },
-      h("code", null, run.command),
+      h("h2", null, "Command"),
       h(
-        "button",
-        { class: "small", title: "Copy", onclick: () => copy(run.command, "Command copied") },
-        icon("copy"),
+        "div",
+        { class: "command" },
+        h("code", null, run.command),
+        h(
+          "button",
+          { class: "small", title: "Copy", onclick: () => copy(run.command, "Command copied") },
+          icon("copy"),
+        ),
       ),
-    ),
-    h(
-      "p",
-      { class: "sub", style: "margin-top: 4px" },
-      "llamatop adds --host, --port and --api-key when it starts it.",
-    ),
+      h(
+        "p",
+        { class: "sub", style: "margin-top: 4px" },
+        "llamatop adds --host, --port and --api-key when it starts it.",
+      ),
 
-    ...(run.status
-      ? [
-          h(
-            "div",
-            { class: "row", style: "align-items: baseline" },
-            h("h2", { class: "grow" }, "Log"),
-            // the whole log as it is now (its server key is already out of it: src/processes.ts)
+      ...(run.status
+        ? [
             h(
-              "button",
-              {
-                class: "ghost small",
-                "data-f": "copy-log",
-                title: "Copy the whole log",
-                onclick: () => copy(logs.get(run.id)?.text ?? "", "Log copied"),
-              },
-              icon("copy"),
-              "Copy",
+              "div",
+              { class: "row", style: "align-items: baseline" },
+              h("h2", { class: "grow" }, "Log"),
+              // the whole log as it is now (its server key is already out of it: src/processes.ts)
+              h(
+                "button",
+                {
+                  class: "ghost small",
+                  "data-f": "copy-log",
+                  title: "Copy the whole log",
+                  onclick: () => copy(logs.get(run.id)?.text ?? "", "Log copied"),
+                },
+                icon("copy"),
+                "Copy",
+              ),
             ),
-          ),
-          h("pre", { class: "log", id: "log" }, logs.get(run.id)?.text ?? ""),
-        ]
-      : []),
+            h("pre", { class: "log", id: "log" }, logs.get(run.id)?.text ?? ""),
+          ]
+        : []),
+    ),
   );
 }
 

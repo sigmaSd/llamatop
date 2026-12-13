@@ -287,6 +287,40 @@ main {
   padding-block: 20px 60px;
   padding-inline: max(24px, calc((100% - 900px) / 2));
 }
+/* a run's page: two columns when there's room for them */
+main {
+  container-type: inline-size;
+}
+main.wide {
+  padding-inline: max(24px, calc((100% - 1640px) / 2));
+}
+main.wide > .runpage {
+  max-width: 900px;
+  margin-inline: auto;
+}
+.runside > h2:first-child {
+  margin-top: 26px;
+}
+@container (min-width: 1140px) {
+  main.wide > .runpage {
+    max-width: none;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 32px;
+    align-items: start;
+  }
+  /* what the left column changes stays in view: the chart, the command, the log */
+  .runside {
+    position: sticky;
+    top: 0;
+    max-height: calc(100vh - 44px); /* the window less its title bar: main's height */
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  .runside > h2:first-child {
+    margin-top: 8px;
+  }
+}
 .side-head {
   display: flex;
   align-items: center;
@@ -462,6 +496,151 @@ main {
   font-size: 11px;
   color: var(--muted);
   margin-top: 2px;
+}
+button.more {
+  border: 0;
+  background: none;
+  padding: 0;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--accent);
+  cursor: pointer;
+}
+/* a run's field: its help while it's being changed (its tooltip says it too) */
+.sec .field > small {
+  display: none;
+}
+.sec .field:focus-within > small {
+  display: block;
+}
+.field.set > span::after {
+  content: " ·";
+  color: var(--accent);
+  font-weight: 700;
+}
+.switch small.one {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.switch:focus-within small.one {
+  white-space: normal;
+}
+.switch > span {
+  min-width: 0;
+}
+/* a run page's sections: a heading that folds, with what's set in one line */
+.sec {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  margin-top: 8px;
+}
+.sec > h2 {
+  margin: 0;
+}
+.sec > h2 > button {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  width: 100%;
+  padding: 11px 14px;
+  cursor: pointer;
+}
+.sec > h2 > button:focus-visible {
+  outline: 2px solid var(--accent);
+  border-radius: 10px;
+}
+.sec .name {
+  min-width: 84px;
+}
+.sec .sum {
+  flex: 1;
+  min-width: 0;
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sec > h2 svg {
+  width: 14px;
+  height: 14px;
+  align-self: center;
+  flex: none;
+  transition: transform 0.15s;
+}
+.sec.open > h2 svg {
+  transform: rotate(90deg);
+}
+.sec > .body {
+  padding: 2px 14px 14px;
+}
+.sec h3 {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin: 14px 0 6px;
+}
+.sec h3:first-child {
+  margin-top: 4px;
+}
+.card.guess,
+.card.cards {
+  margin-bottom: 12px;
+}
+.card .title {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.card.guess > small,
+.card.cards > small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin: 6px 0 0;
+}
+.card.guess > .grid {
+  margin-top: 12px;
+}
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.seg > button {
+  border: 0;
+  border-radius: 0;
+  padding: 5px 12px;
+  font-size: 13px;
+  background: transparent;
+}
+.seg > button + button {
+  border-left: 1px solid var(--line);
+}
+.seg > button.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  padding: 5px 0;
+  cursor: pointer;
+}
+.pick input {
+  accent-color: var(--accent);
+}
+.pick small {
+  color: var(--muted);
 }
 .switch {
   display: flex;
