@@ -49,7 +49,6 @@ const SHOTS: Shot[] = [
     theme: "dark",
     start: ["qwen3.5-9b"],
     open: ["speed"],
-    width: 1800,
   },
   {
     name: "sections-light",
@@ -126,7 +125,7 @@ const SHOTS: Shot[] = [
     open: ["memory"],
   },
 ];
-const WIDTH = 1280,
+const WIDTH = 1600,
   HEIGHT = 800,
   ZOOM = 2;
 const SAMPLE_HOME = "/home/alex";
