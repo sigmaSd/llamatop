@@ -98,10 +98,24 @@ test("runs: guessing ahead (MTP) is on by itself when the model and build can, a
   expect(args({}, { mtp: false })).not.toContain("--spec-type");
   expect(args({ options: { mtp: "off" } }, { mtp: true })).toContain("--spec-type none");
   expect(args({ options: { mtp: "on" } }, {})).toContain("--spec-type draft-mtp");
+  // guesses from repeats: beside MTP in the same --spec-type, or alone
+  expect(args({ options: { ngram: "ngram-mod" } }, { mtp: true })).toContain(
+    "--spec-type draft-mtp,ngram-mod",
+  );
+  expect(args({ options: { mtp: "off", ngram: "ngram-mod" } }, { mtp: true })).toContain(
+    "--spec-type ngram-mod",
+  );
+  expect(args({ options: { ngram: "ngram-mod" } }, {}).match(/--spec-type/g)).toHaveLength(1);
   // typed in the extra arguments: theirs, not added twice
   expect(args({ extraArgs: "--spec-type ngram-simple" }, { mtp: true }).match(/--spec-type/g)).toHaveLength(
     1,
   );
+});
+
+test("runs: the cards and how guesses are picked are plain flags", () => {
+  const args = runArgs(run({ options: { device: "Vulkan1", draftSampling: "probabilistic" } })).join(" ");
+  expect(args).toContain("-dev Vulkan1");
+  expect(args).toContain("--spec-draft-sampling probabilistic");
 });
 
 test("runs: the load mode, the form's or typed (the last said); a file not mapped has no table read from the disk", () => {

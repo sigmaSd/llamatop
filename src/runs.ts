@@ -67,6 +67,15 @@ export const OPTIONS: Option[] = [
     group: "Memory",
   },
   {
+    key: "device",
+    flag: "-dev",
+    label: "Cards",
+    help: "Which to use, as llama-server --list-devices names them: Vulkan1, ROCm0, or several (Vulkan0,Vulkan1); none: the CPU only",
+    kind: "text",
+    placeholder: "all",
+    group: "Memory",
+  },
+  {
     key: "fit",
     flag: "--fit",
     label: "Fit to memory",
@@ -202,6 +211,26 @@ export const OPTIONS: Option[] = [
     help: "At most, each time (MTP); more is not always faster: Qwen4 is fastest with 2",
     kind: "number",
     placeholder: "3",
+    group: "Speed",
+  },
+  {
+    key: "ngram",
+    flag: "--spec-type",
+    label: "Guess from repeats",
+    help: "Guesses the next words from what the conversation already said (code, files read back): no model or card memory needed. Alone, or beside MTP, which then guesses where repeats don't. mod: the usual choice",
+    kind: "choice",
+    choices: ["ngram-mod", "ngram-simple", "ngram-map-k", "ngram-map-k4v", "ngram-cache"],
+    placeholder: "none",
+    group: "Speed",
+  },
+  {
+    key: "draftSampling",
+    flag: "--spec-draft-sampling",
+    label: "Guesses picked",
+    help: "greedy: each guess is the likeliest word. probabilistic: guesses are sampled like the answer and checked by rejection sampling, so more are kept when the temperature is above 0",
+    kind: "choice",
+    choices: ["greedy", "probabilistic"],
+    placeholder: "greedy",
     group: "Speed",
   },
   {
@@ -467,14 +496,19 @@ export function runArgs(run: Run, can: Can = {}): string[] {
     if (v === undefined || v === "" || v === false) continue;
     if (o.kind === "switch") args.push(o.flag);
     else if (o.key === "jinja") args.push(v === "off" ? "--no-jinja" : "--jinja");
-    else if (o.key === "mtp") continue; // below: auto, on or off
+    else if (o.key === "mtp" || o.key === "ngram") continue; // below: one --spec-type for both
     else args.push(o.flag, String(v));
   }
   const extra = splitArgs(run.extraArgs);
-  // guessing ahead (MTP): auto when the model has the layer and the build the option; typed in extra args, theirs
+  // guessing ahead: MTP (auto when the model has the layer and the build the option) and guesses from repeats, in
+  // one --spec-type; typed in extra args, theirs
   if (!extra.includes("--spec-type")) {
     const mtp = String(run.options.mtp ?? "auto");
-    if (mtp === "on" || (mtp === "auto" && can.mtp)) args.push("--spec-type", "draft-mtp");
+    const ngram = String(run.options.ngram ?? "");
+    const types = [];
+    if (mtp === "on" || (mtp === "auto" && can.mtp)) types.push("draft-mtp");
+    if (ngram) types.push(ngram);
+    if (types.length) args.push("--spec-type", types.join(","));
     else if (mtp === "off" && can.mtp) args.push("--spec-type", "none");
   }
   // the memory for saved conversations: worked out for the run (cacheRamDefault) when it sets none of its own
