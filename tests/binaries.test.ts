@@ -18,20 +18,24 @@ Available devices:
   expect(parseDevices("error: unknown argument: --list-devices")).toEqual([]);
 });
 
-test("builds: one a run names but Settings doesn't is asked too, and its cards", async () => {
-  const builds = new Binaries();
-  let asked = 0;
-  const done = () => new Promise<void>((r) => setTimeout(r, 1500));
-  expect(builds.about(FAKE_SERVER, () => asked++)).toBeUndefined(); // being asked
-  expect(builds.cards(FAKE_SERVER, () => asked++)).toBeUndefined();
-  await done();
-  expect(asked).toBe(2);
-  expect(builds.about(FAKE_SERVER, () => asked++)).toEqual(
-    expect.objectContaining({ ok: true, version: "build 4242 (abcdef1)", mtp: false }),
-  );
-  expect(builds.cards(FAKE_SERVER, () => asked++)).toEqual([
-    { name: "Vulkan0", label: "Fake GPU", mib: 16384 },
-  ]);
-  expect(builds.about("/nowhere/llama-server", () => asked++)).toBeNull();
-  expect(asked).toBe(2); // remembered, not asked again
-});
+// runs the stand-in .mjs as a program: not on Windows (as tests/gateway.test.ts)
+test.skipIf(process.platform === "win32")(
+  "builds: one a run names but Settings doesn't is asked too, and its cards",
+  async () => {
+    const builds = new Binaries();
+    let asked = 0;
+    const done = () => new Promise<void>((r) => setTimeout(r, 1500));
+    expect(builds.about(FAKE_SERVER, () => asked++)).toBeUndefined(); // being asked
+    expect(builds.cards(FAKE_SERVER, () => asked++)).toBeUndefined();
+    await done();
+    expect(asked).toBe(2);
+    expect(builds.about(FAKE_SERVER, () => asked++)).toEqual(
+      expect.objectContaining({ ok: true, version: "build 4242 (abcdef1)", mtp: false }),
+    );
+    expect(builds.cards(FAKE_SERVER, () => asked++)).toEqual([
+      { name: "Vulkan0", label: "Fake GPU", mib: 16384 },
+    ]);
+    expect(builds.about("/nowhere/llama-server", () => asked++)).toBeNull();
+    expect(asked).toBe(2); // remembered, not asked again
+  },
+);
