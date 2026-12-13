@@ -22,9 +22,19 @@ export class SpeechToText {
     this.#log = options.log;
   }
 
-  /** The words in `audio` (a recording ffmpeg can read: WAV, webm…), in `language` if given ("en", "ar"…). */
-  transcribe(model: ModelFile, fallback: string, audio: Uint8Array, type: string, language?: string) {
-    const key = `${model.path}\n${fallback}`;
+  /**
+   * The words in `audio` (a recording ffmpeg can read: WAV, webm…), in `language` if given ("en", "ar"…); `ffmpeg`
+   * is where it is (src/ffmpeg.ts).
+   */
+  transcribe(
+    model: ModelFile,
+    ffmpeg: string,
+    fallback: string,
+    audio: Uint8Array,
+    type: string,
+    language?: string,
+  ) {
+    const key = `${model.path}\n${fallback}\n${ffmpeg}`;
     if (key !== this.#for) this.close();
     this.#for = key;
     if (!this.#engine) {
@@ -36,6 +46,7 @@ export class SpeechToText {
         ...(model.speech?.detects || !order.length ? { model: model.path } : {}),
         ...(fallback ? { language: fallback } : {}),
         backend: "cpu",
+        ffmpeg,
         ...(this.#worker ? { worker: this.#worker } : {}),
         ...(this.#log ? { log: this.#log } : {}),
       });

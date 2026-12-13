@@ -32,6 +32,7 @@ import { type Fit, Fitter, withBlocks } from "./fit.ts";
 import { type Gateway, GatewayError, startGateway } from "./gateway.ts";
 import { findTailnet, type Tailnet, tailnetAddresses } from "./tailnet.ts";
 import { SpeechToText } from "./speech.ts";
+import { Ffmpeg } from "./ffmpeg.ts";
 import { commonFolders, memoryEstimate, type ModelFile, ModelFinder } from "./models.ts";
 import { launchKey, noTotals, Processes, rate, type Running, type Totals } from "./processes.ts";
 import {
@@ -189,6 +190,8 @@ export class Core {
   readonly #speedBase = new Map<string, { startedAt: number; totals: Totals }>();
 
   readonly speech: SpeechToText;
+  /** ffmpeg, which speech to text needs: where it is, or how to install it (src/ffmpeg.ts). */
+  readonly ffmpeg = new Ffmpeg();
 
   /** `speechWorker`: acp-chat's speech-worker.mjs, where the desktop app's package has it (src/speech.ts). */
   constructor(dir: string, options: { speechWorker?: string } = {}) {
@@ -472,7 +475,13 @@ export class Core {
       transcribe: (audio: Uint8Array, type: string, language?: string) => {
         const m = this.speechModel();
         if (!m) throw new GatewayError(404, "no speech model (Settings → Speech to text)");
-        return this.speech.transcribe(m, this.settings.speechLanguage, audio, type, language);
+        const ffmpeg = this.ffmpeg.path();
+        if (!ffmpeg)
+          throw new GatewayError(
+            503,
+            `speech to text needs ffmpeg, which isn't installed: ${this.ffmpeg.install} (then try again)`,
+          );
+        return this.speech.transcribe(m, ffmpeg, this.settings.speechLanguage, audio, type, language);
       },
     };
     const open = (tailnet?: Tailnet) =>
@@ -1019,6 +1028,7 @@ export class Core {
         key: this.settings.gatewayKey,
         tailnet: this.settings.tailnet ? { url: this.tailnetUrl() } : null,
       },
+      ffmpeg: { path: this.ffmpeg.path(), install: this.ffmpeg.install },
       speech: (() => {
         const m = this.speechModel();
         return m

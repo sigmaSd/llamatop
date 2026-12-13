@@ -562,6 +562,39 @@ const SAMPLING_NAMES: Record<string, string> = {
 };
 
 /**
+ * When ffmpeg isn't installed (src/ffmpeg.ts): speech to text can't read a recording without it, so how to install it
+ * on this system, and a button to look again once it is.
+ */
+function ffmpegNote() {
+  const f = state!.ffmpeg;
+  if (f.path) return null;
+  const command = f.install.includes(" ffmpeg") ? f.install : null;
+  return h(
+    "div",
+    { class: "note warn", "data-f": "ffmpeg-missing" },
+    h(
+      "p",
+      { style: "margin: 0 0 8px" },
+      "Speech to text needs ffmpeg, which isn't installed: it turns a recording into what the model reads. ",
+      command ? "Install it with:" : `Install ${f.install}.`,
+    ),
+    h(
+      "div",
+      { class: "command" },
+      command ? h("code", null, command) : null,
+      command
+        ? h(
+            "button",
+            { class: "small", title: "Copy", onclick: () => copy(command, "Command copied") },
+            icon("copy"),
+          )
+        : null,
+      h("button", { class: "small", "data-f": "ffmpeg-check", onclick: () => refresh(true) }, "Check again"),
+    ),
+  );
+}
+
+/**
  * A speech model's page: not a run (transcribe.cpp runs it, not llama-server: src/speech.ts), so no New run; whether
  * it's the one /v1/audio/transcriptions uses, and the language it's told when the app names none.
  */
@@ -590,6 +623,7 @@ function speechModelView(m: ModelView) {
         "speech-use",
         (on) => act(() => post("settings", { speechModel: on ? m.path : "off" })),
       ),
+      used ? ffmpegNote() : null,
       used
         ? h(
             "label",
@@ -608,7 +642,7 @@ function speechModelView(m: ModelView) {
       h(
         "p",
         { class: "sub", style: "margin-bottom: 0" },
-        "Runs on the processor, so the graphics cards stay the runs'. Loaded on the first request, unloaded after 10 idle minutes. Needs ffmpeg.",
+        `Runs on the processor, so the graphics cards stay the runs'. Loaded on the first request, unloaded after 10 idle minutes.${s.ffmpeg.path ? ` Reads recordings with ${s.ffmpeg.path}.` : ""}`,
       ),
     ),
     h("h2", null, "What its header says"),
@@ -2547,7 +2581,7 @@ function speechSettings() {
               h(
                 "small",
                 null,
-                "Runs on the processor, so the graphics cards stay the runs'. Loaded on the first request, unloaded after 10 idle minutes. Needs ffmpeg.",
+                `Runs on the processor, so the graphics cards stay the runs'. Loaded on the first request, unloaded after 10 idle minutes.${s.ffmpeg.path ? ` Reads recordings with ${s.ffmpeg.path}.` : ""}`,
               ),
             ),
             h(
@@ -2576,6 +2610,7 @@ function speechSettings() {
             { class: "sub", style: "margin: 0" },
             "No speech model found: put a transcribe.cpp model (a GGUF from huggingface.co/handy-computer, such as Cohere Transcribe) in one of the model folders.",
           ),
+      chosen ? ffmpegNote() : null,
       chosen
         ? h(
             "p",

@@ -21,7 +21,7 @@ export interface Binary {
   downloaded?: boolean;
 }
 
-const runnable = (p: string) => {
+export const runnable = (p: string) => {
   try {
     accessSync(p, constants.X_OK);
     return statSync(p).isFile();
