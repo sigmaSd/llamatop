@@ -38,6 +38,9 @@ export interface ModelFile {
   /** What its chat template suggests it does. */
   tools: boolean;
   reasoning: boolean;
+  /** Its template reads `enable_thinking`: llama-server's `chat_template_kwargs` turns its thinking on and off
+   * (Qwen 3, Qwen4). A template that thinks without reading it can't be stopped from thinking. */
+  thinkingSwitch?: boolean;
   /** The thinking efforts its template accepts (reasoning_effort), when it lists them: Qwen4's are xhigh, high,
    * low and off, and llama-server refuses the others ("medium"). A template that lists none takes any. */
   efforts?: string[];
@@ -273,6 +276,7 @@ export function describe(path: string, header: GgufHeader, size: number) {
     ),
     tools: /\btools?\b/.test(template),
     reasoning: /<think>|reasoning|enable_thinking|thinking/i.test(template),
+    thinkingSwitch: /\benable_thinking\b/.test(template),
     ...efforts(template),
     mmproj: [],
     ...(stt
@@ -300,7 +304,7 @@ interface Seen {
 
 /** 2: token tables in bytes, measured from the tensor lists, and later parts read for theirs; 3: sampling; 4: speech
  * models (kind "speech"). */
-const SEEN = 5;
+const SEEN = 6;
 
 /** The .gguf files under `root`, `depth` levels down (hidden folders and node_modules skipped). */
 async function ggufsUnder(root: string, depth: number, out: string[]) {

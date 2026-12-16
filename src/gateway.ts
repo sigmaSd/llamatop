@@ -23,7 +23,7 @@ export interface GatewayRuns {
    * The runs' names, whether each is up, and the efforts its model's template takes (for /v1/models: Llama Chat
    * offers them).
    */
-  list(): { name: string; ready: boolean; context: number; efforts?: string[] }[];
+  list(): { name: string; ready: boolean; context: number; efforts?: string[]; thinkingSwitch?: boolean }[];
   /** The running server for `name`, started if need be; throws a GatewayError when it can't be had. */
   ensure(name: string): Promise<Running>;
   /** The one run up, when a request names none (GET /props, /slots…). */
@@ -148,6 +148,8 @@ export async function startGateway(
           n_ctx: r.context,
           // as acp-chat's gateway lists its agents' (Llama Chat offers them)
           ...(r.efforts?.length ? { efforts: ordered(r.efforts) } : {}),
+          // its template reads chat_template_kwargs.enable_thinking: Llama Chat offers to turn thinking off
+          ...(r.thinkingSwitch ? { enable_thinking: true } : {}),
         },
       }));
       const sp = runs.speech();
