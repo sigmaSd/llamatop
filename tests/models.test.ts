@@ -288,4 +288,10 @@ test("models: the thinking efforts a template lists for reasoning_effort are rea
   expect(
     describeModel("/m/g.gguf", header("Reasoning: {{ reasoning_effort | default('medium') }}"), 1)?.efforts,
   ).toBeUndefined();
+
+  // whether thinking can be turned off: the template reads enable_thinking (Qwen 3), or only thinks (R1)
+  const qwen3 =
+    "{%- if enable_thinking is defined and enable_thinking is false %}<think>\n\n</think>{%- endif %}";
+  expect(describeModel("/m/q3.gguf", header(qwen3), 1)?.thinkingSwitch).toBe(true);
+  expect(describeModel("/m/r1.gguf", header("<｜Assistant｜><think>\n"), 1)?.thinkingSwitch).toBe(false);
 });
