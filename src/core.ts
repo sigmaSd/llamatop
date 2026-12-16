@@ -446,6 +446,7 @@ export class Core {
           name: r.name,
           ready: this.processes.get(r.id)?.phase === "ready",
           context: Number(r.options.ctx) || this.model(r.model)?.contextLength || 0,
+          efforts: this.model(r.model)?.efforts,
         })),
       ensure: (name: string) => this.ensure(name),
       only: () => {

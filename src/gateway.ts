@@ -19,8 +19,11 @@ import { Readable } from "node:stream";
 import type { Running } from "./processes.ts";
 
 export interface GatewayRuns {
-  /** The runs' names, and whether each is up (for /v1/models). */
-  list(): { name: string; ready: boolean; context: number }[];
+  /**
+   * The runs' names, whether each is up, and the efforts its model's template takes (for /v1/models: Llama Chat
+   * offers them).
+   */
+  list(): { name: string; ready: boolean; context: number; efforts?: string[] }[];
   /** The running server for `name`, started if need be; throws a GatewayError when it can't be had. */
   ensure(name: string): Promise<Running>;
   /** The one run up, when a request names none (GET /props, /slots…). */
@@ -34,6 +37,13 @@ export interface GatewayRuns {
   speech(): { name: string } | null;
   /** The words in a recording; throws a GatewayError when there's no speech model. */
   transcribe(audio: Uint8Array, type: string, language?: string): Promise<string>;
+}
+
+/** Efforts least to most, as acp-chat's gateway lists them; others after, as the template gave them. */
+const EFFORTS = ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
+function ordered(efforts: string[]): string[] {
+  const rank = (e: string) => (EFFORTS.includes(e) ? EFFORTS.indexOf(e) : EFFORTS.length);
+  return [...efforts].sort((a, b) => rank(a) - rank(b));
 }
 
 export class GatewayError extends Error {
@@ -132,7 +142,13 @@ export async function startGateway(
         object: "model",
         owned_by: "llamatop",
         created: 0,
-        meta: { kind: "chat", ready: r.ready, n_ctx: r.context },
+        meta: {
+          kind: "chat",
+          ready: r.ready,
+          n_ctx: r.context,
+          // as acp-chat's gateway lists its agents' (Llama Chat offers them)
+          ...(r.efforts?.length ? { efforts: ordered(r.efforts) } : {}),
+        },
       }));
       const sp = runs.speech();
       const speech = sp

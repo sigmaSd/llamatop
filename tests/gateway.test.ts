@@ -423,7 +423,7 @@ test("gateway: speech to text takes a multipart recording and answers with its w
   const heard: { bytes: number; type: string; language?: string }[] = [];
   let speech: { name: string } | null = { name: "cohere-transcribe-2.0-Q4_K_M" };
   const runs = {
-    list: () => [{ name: "Alpha", ready: true, context: 4096 }],
+    list: () => [{ name: "Alpha", ready: true, context: 4096, efforts: ["xhigh", "high", "low", "off"] }],
     ensure: () => Promise.reject(new Error("not here")),
     only: () => null,
     used: () => {},
@@ -447,11 +447,12 @@ test("gateway: speech to text takes a multipart recording and answers with its w
   };
   try {
     const models = (await (await fetch(`${base}/models`, { headers: auth })).json()) as {
-      data: { id: string; meta: { kind: string } }[];
+      data: { id: string; meta: { kind: string; efforts?: string[] } }[];
     };
-    expect(models.data.map((m) => [m.id, m.meta.kind])).toEqual([
-      ["Alpha", "chat"],
-      ["cohere-transcribe-2.0-Q4_K_M", "transcribe"],
+    // a run's efforts (its template's, for reasoning_effort) are listed least to most: Llama Chat offers them
+    expect(models.data.map((m) => [m.id, m.meta.kind, m.meta.efforts])).toEqual([
+      ["Alpha", "chat", ["off", "low", "high", "xhigh"]],
+      ["cohere-transcribe-2.0-Q4_K_M", "transcribe", undefined],
     ]);
 
     let r = await send(recording());
