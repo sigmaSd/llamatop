@@ -1,11 +1,12 @@
 // This computer on the user's tailnet (Tailscale): its addresses, from the network interfaces (100.64.0.0/10,
 // Tailscale's IPv4 range, and fd7a:115c:a1e0::/48, its IPv6 one), and its MagicDNS name, from
-// `tailscale status --json` when the tailscale command is there. The gateway listens on these addresses too
-// when the user lets their tailnet in (Settings → Gateway), so a phone on the same tailnet can use the runs;
-// only the user's own devices are on a tailnet, and Tailscale encrypts what goes between them.
+// `tailscale status --json` when the tailscale command is there (@sigmasd/tailnet). The gateway listens on these
+// addresses too when the user lets their tailnet in (Settings → Gateway), so a phone on the same tailnet can use
+// the runs; Tailscale encrypts what goes between them. With "Your own devices don't need the key", `peers` tells
+// the user's own devices (same Tailscale user, not tagged) from devices shared in by someone else.
 
-import { execFile } from "node:child_process";
 import { networkInterfaces } from "node:os";
+import { cliTailscale, Peers, type Self, self, type TailscaleRunner } from "@sigmasd/tailnet";
 
 export interface Tailnet {
   /** The addresses to listen on, IPv4 first. */
@@ -14,6 +15,8 @@ export interface Tailnet {
   hosts: string[];
   /** The name to give clients ("pc.tailnet.ts.net"), else the IPv4 address; "" when Tailscale isn't up. */
   name: string;
+  /** Which of the user's devices an address is (`tailscale whois`); null without the tailscale command. */
+  peers: Peers | null;
 }
 
 const isTailnet = (family: string, address: string) => {
@@ -32,30 +35,31 @@ export function tailnetAddresses(): string[] {
   return [...new Set(out)].sort((a, b) => Number(a.includes(":")) - Number(b.includes(":")));
 }
 
-/** The MagicDNS name, without its final dot; "" without the tailscale command or MagicDNS. */
-function dnsName(): Promise<string> {
-  return new Promise((resolve) => {
-    execFile("tailscale", ["status", "--json", "--peers=false"], { timeout: 3000 }, (err, out) => {
-      if (err) return resolve("");
-      try {
-        resolve(
-          String((JSON.parse(out) as { Self?: { DNSName?: string } }).Self?.DNSName ?? "").replace(/\.$/, ""),
-        );
-      } catch {
-        resolve("");
-      }
-    });
-  });
-}
-
 /** How a host is written in a Host header: IPv6 in brackets. */
 const hostForm = (a: string) => (a.includes(":") ? `[${a}]` : a);
 
-export async function findTailnet(): Promise<Tailnet> {
+/**
+ * Where this computer is on the tailnet. From `tailscale status` when the command answers (@sigmasd/tailnet's
+ * `self`): the addresses, the MagicDNS name and the Tailscale user, whose other devices `peers` recognises.
+ * Without the command (an app store build of Tailscale): the interfaces' addresses only, no name, no peers.
+ */
+export async function findTailnet(run: TailscaleRunner = cliTailscale): Promise<Tailnet> {
   const addresses = tailnetAddresses();
-  if (!addresses.length) return { addresses, hosts: [], name: "" };
-  const dns = await dnsName();
-  const hosts = addresses.map(hostForm);
-  if (dns) hosts.push(dns, dns.split(".")[0]);
-  return { addresses, hosts, name: dns || hostForm(addresses[0]) };
+  if (!addresses.length) return { addresses, hosts: [], name: "", peers: null };
+  let me: Self | null = null;
+  try {
+    me = await self(run);
+  } catch {
+    /* no tailscale command, or it isn't answering: the addresses are enough to listen */
+  }
+  if (!me) return { addresses, hosts: addresses.map(hostForm), name: hostForm(addresses[0]), peers: null };
+  // the interfaces' addresses, which the listener can take; the names Tailscale gives
+  const at = me.ips.filter((ip) => addresses.includes(ip));
+  const listenOn = at.length ? at : addresses;
+  return {
+    addresses: listenOn,
+    hosts: [...listenOn.map(hostForm), me.dnsName, me.name],
+    name: me.dnsName,
+    peers: new Peers(run, me.user),
+  };
 }

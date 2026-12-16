@@ -11,11 +11,15 @@
 // page), carrying the gateway's key (Authorization: Bearer, written into pi's and opencode's configs). No
 // CORS headers: a web page can't read its answers either. When the user lets their tailnet in (src/tailnet.ts),
 // the gateway also listens on this computer's tailnet addresses and takes requests addressed to them or to its
-// MagicDNS name; those always need the key, even when the user has none set.
+// MagicDNS name; those need the key, even when the user has none set, unless the user lets their own devices in
+// without it ("Your own devices don't need the key"): then a request with no key from a device of the same
+// Tailscale user as this computer, not tagged, gets in (`tailscale whois`, @sigmasd/tailnet's Peers). A key
+// sent anyway must be the right one, so a stale key shows.
 
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
+import type { Device } from "@sigmasd/tailnet";
 import type { Running } from "./processes.ts";
 
 export interface GatewayRuns {
@@ -28,9 +32,9 @@ export interface GatewayRuns {
   ensure(name: string): Promise<Running>;
   /** The one run up, when a request names none (GET /props, /slots…). */
   only(): Running | null;
-  /** A request to `name` begins (used) and ends (done). */
-  used(name: string): void;
-  done(name: string): void;
+  /** A request to `name` begins (used; `by` the device of yours it came from over the tailnet) and ends (done). */
+  used(name: string, by?: string): void;
+  done(name: string, by?: string): void;
   /** Stops the run named; throws a GatewayError when there's none of that name. */
   unload(name: string): Promise<void>;
   /** The speech model, when there's one (its id in /v1/models). */
@@ -116,8 +120,17 @@ export async function startGateway(
   opts: {
     port: number;
     key: () => string;
-    /** The tailnet's addresses to listen on too, and the names requests to them may carry. */
-    tailnet?: { addresses: string[]; hosts: string[] };
+    /**
+     * The tailnet's addresses to listen on too, and the names requests to them may carry; `peers` says which of
+     * the user's devices a request comes from (null: unknown, without the tailscale command), and
+     * `ownDevices` whether those may come without the key.
+     */
+    tailnet?: {
+      addresses: string[];
+      hosts: string[];
+      peers?: { device(address: string | undefined): Promise<Device | null> } | null;
+      ownDevices?: () => boolean;
+    };
   },
 ): Promise<Gateway> {
   let port = opts.port;
@@ -130,9 +143,18 @@ export async function startGateway(
     if (!hosts.some((h) => host === `${h}:${port}`)) return error(res, 403, "refused (address)");
     if (req.headers.origin) return error(res, 403, "refused (web pages may not use llamatop)");
     const key = opts.key();
-    if (!key && !loopback(req)) return error(res, 401, "set an API key to use llamatop from another device");
-    if (key && !same(sentKey(req), key))
-      return error(res, 401, "wrong or missing API key (see llamatop's Settings)");
+    const sent = sentKey(req);
+    // which of the user's devices asks, over the tailnet (kept a few minutes per address)
+    const device = loopback(req)
+      ? null
+      : ((await opts.tailnet?.peers?.device(req.socket.remoteAddress)) ?? null);
+    const owner = device !== null && !sent && opts.tailnet?.ownDevices?.() === true;
+    if (!owner) {
+      if (!key && !loopback(req))
+        return error(res, 401, "set an API key to use llamatop from another device");
+      if (key && !same(sent, key))
+        return error(res, 401, "wrong or missing API key (see llamatop's Settings)");
+    }
 
     const url = new URL(req.url ?? "/", "http://x");
     const path = url.pathname;
@@ -237,8 +259,9 @@ export async function startGateway(
     // the client gave up while the run started (Stop, a dropped phone): nothing to ask, and nothing left
     // counted as under way, which would keep the run from ever stopping unused
     if (res.closed) return;
-    runs.used(running.name);
-    res.on("close", () => runs.done(running.name));
+    const by = device?.name || undefined;
+    runs.used(running.name, by);
+    res.on("close", () => runs.done(running.name, by));
 
     const headers = new Headers();
     for (const [k, v] of Object.entries(req.headers)) {

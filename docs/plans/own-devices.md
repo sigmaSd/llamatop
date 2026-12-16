@@ -4,7 +4,8 @@ With "Reachable from your tailnet" on, the gateway also listens on this computer
 requests always need the key (src/gateway.ts). So every client on every device needs the address and the key
 typed in: Llama Chat on the phone, Inktyset, acp-chat's apps on the laptop and the office PC. Tailscale already
 knows whose device a request comes from; helix-top lets the user's own devices in on that alone. Proposed on
-2026-12-10, not built yet.
+2026-12-10; built on 2026-12-16 with @sigmasd/tailnet (linked from ~/dev/tailnet until it's on npm), the QR
+code and "used by" with it. Not tried from the phone yet.
 
 **The setting.** Settings → Gateway, under "Reachable from your tailnet": "Your own devices don't need the key",
 off by default. On: a request on the tailnet listener from a device of the same Tailscale user as this computer,

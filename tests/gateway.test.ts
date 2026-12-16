@@ -418,6 +418,117 @@ test.skipIf(process.platform !== "linux")(
   },
 );
 
+// 127.0.0.3-5 stand in for three devices on the tailnet (the request's source address), the fake tailscale
+// command saying whose each is
+test.skipIf(process.platform !== "linux")(
+  'gateway: with "Your own devices don\'t need the key", your own devices get in without one',
+  async () => {
+    const { startGateway } = await import("../src/gateway.ts");
+    const { Peers } = await import("@sigmasd/tailnet");
+    const { createServer, request } = await import("node:http");
+    const ME = 7953;
+    const owners: Record<string, { User: number; Tags?: string[] }> = {
+      "127.0.0.3": { User: ME }, // your laptop
+      "127.0.0.4": { User: 42 }, // someone else's, shared into your tailnet
+      "127.0.0.5": { User: ME, Tags: ["tag:server"] },
+    };
+    let answering = true;
+    const tailscale = (args: string[]) => {
+      const n = owners[args[2]];
+      if (!answering) return Promise.reject(new Error("tailscaled isn't running"));
+      return n
+        ? Promise.resolve(JSON.stringify({ Node: { ...n, Name: "laptop.tail1234.ts.net." } }))
+        : Promise.reject(new Error("peer not found"));
+    };
+    // a stand-in run, to see which device the gateway says used it
+    const upstream = createServer((_req, res) => res.end("{}"));
+    await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+    const used: (string | undefined)[] = [];
+    let own = true;
+    const runs = {
+      list: () => [{ name: "Alpha", ready: true, context: 0 }],
+      ensure: () =>
+        Promise.resolve({
+          name: "Alpha",
+          port: (upstream.address() as { port: number }).port,
+          key: "k",
+        } as never),
+      only: () => null,
+      used: (_: string, by?: string) => void used.push(by),
+      done: () => {},
+      unload: () => Promise.resolve(),
+      speech: () => null,
+      transcribe: () => Promise.reject(new Error("no speech model")),
+    };
+    const peers = new Peers(tailscale, ME);
+    const gw = await startGateway(runs, {
+      port: 0,
+      key: () => "gw-key",
+      tailnet: { addresses: ["127.0.0.2"], hosts: ["127.0.0.2", "pc"], peers, ownDevices: () => own },
+    });
+    const call = (from: string, auth = "", path = "/v1/models") =>
+      new Promise<number>((resolve, reject) => {
+        const r = request(
+          {
+            host: "127.0.0.2",
+            localAddress: from,
+            port: gw.port,
+            path,
+            method: path === "/v1/models" ? "GET" : "POST",
+            headers: {
+              host: `pc:${gw.port}`,
+              "content-type": "application/json",
+              ...(auth ? { authorization: auth } : {}),
+            },
+          },
+          (res) => {
+            res.resume();
+            res.on("end", () => resolve(res.statusCode ?? 0));
+          },
+        );
+        r.on("error", reject);
+        r.end(path === "/v1/models" ? undefined : JSON.stringify({ model: "Alpha" }));
+      });
+    try {
+      expect(await call("127.0.0.3")).toBe(200);
+      expect(await call("127.0.0.4")).toBe(401);
+      expect(await call("127.0.0.5")).toBe(401);
+      expect(await call("127.0.0.3", "Bearer wrong")).toBe(401); // a stale key shows
+      expect(await call("127.0.0.3", "Bearer gw-key")).toBe(200);
+      expect(await call("127.0.0.4", "Bearer gw-key")).toBe(200);
+      // a request to a run says which device it came from
+      expect(await call("127.0.0.3", "", "/v1/chat/completions")).toBe(200);
+      expect(await call("127.0.0.4", "Bearer gw-key", "/v1/chat/completions")).toBe(200);
+      expect(used).toEqual(["laptop", undefined]);
+      // the setting off: the key again, as before
+      own = false;
+      expect(await call("127.0.0.3")).toBe(401);
+      // Tailscale not answering: nobody is known, so the key is needed (a fresh gateway: answers are kept)
+      own = true;
+      answering = false;
+      await gw.close();
+      const gw2 = await startGateway(runs, {
+        port: gw.port,
+        key: () => "gw-key",
+        tailnet: {
+          addresses: ["127.0.0.2"],
+          hosts: ["127.0.0.2", "pc"],
+          peers: new Peers(tailscale, ME),
+          ownDevices: () => own,
+        },
+      });
+      try {
+        expect(await call("127.0.0.3")).toBe(401);
+      } finally {
+        await gw2.close();
+      }
+    } finally {
+      await gw.close();
+      upstream.close();
+    }
+  },
+);
+
 test("gateway: speech to text takes a multipart recording and answers with its words", async () => {
   const { startGateway } = await import("../src/gateway.ts");
   const heard: { bytes: number; type: string; language?: string }[] = [];

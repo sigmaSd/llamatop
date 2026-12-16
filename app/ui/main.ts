@@ -773,6 +773,7 @@ function liveView(run: RunView) {
         : st.speed.busy
           ? " · answering"
           : "",
+      run.usedBy.length ? ` · used by ${run.usedBy.join(", ")}` : "",
     );
   } else if (st && phase === "loading") {
     line = h("span", { class: "sub" }, `Loading for ${Math.round((Date.now() - st.startedAt) / 1000)} s…`);
@@ -2199,6 +2200,8 @@ function addRow(
 function settingsView() {
   const s = state!;
   const gw = s.gateway;
+  // the user's own devices get in without the key: the QR code carries only the address
+  const keyless = !!gw.tailnet?.owners && s.settings.ownDevices;
   const chooseFolder = async () =>
     (await post<{ path: string | null }>("choose-folder", { title: "A folder with models" })).path;
   const chooseFile = async () =>
@@ -2370,6 +2373,17 @@ function settingsView() {
         (v) => act(() => post("settings", { tailnet: v })),
       ),
       gw.tailnet
+        ? sw(
+            "Your own devices don't need the key",
+            gw.tailnet.owners
+              ? "A device of the same Tailscale user as this computer gets in without the API key: the app there needs only the address. Devices someone else shared into your tailnet, and tagged ones, still need it; a key sent anyway must be the right one."
+              : "Needs the tailscale command, which isn't answering on this computer: until it does, every device needs the key.",
+            s.settings.ownDevices,
+            "ownDevices",
+            (v) => act(() => post("settings", { ownDevices: v })),
+          )
+        : null,
+      gw.tailnet
         ? gw.tailnet.url
           ? h(
               "div",
@@ -2384,7 +2398,9 @@ function settingsView() {
               h(
                 "small",
                 null,
-                "In the app on the other device: an OpenAI-compatible provider with this address and the API key. Scan the codes with its camera to copy them.",
+                keyless
+                  ? "In the app on your other device: an OpenAI-compatible provider with this address, and no key. Scan the code with its camera to copy it."
+                  : "In the app on the other device: an OpenAI-compatible provider with this address and the API key. Scan the codes with its camera to copy them.",
               ),
               qrShown
                 ? h(
@@ -2394,7 +2410,7 @@ function settingsView() {
                       style: "gap: 24px; margin-top: 10px; align-items: start; flex-wrap: wrap",
                     },
                     qr(gw.tailnet.url, "Address"),
-                    qr(gw.key, "API key"),
+                    keyless ? null : qr(gw.key, "API key"),
                     h("button", { class: "small", onclick: () => ((qrShown = false), renderMain()) }, "Hide"),
                   )
                 : h(
@@ -2405,7 +2421,7 @@ function settingsView() {
                       style: "margin-top: 8px; justify-self: start",
                       onclick: () => ((qrShown = true), renderMain()),
                     },
-                    "Show QR codes",
+                    keyless ? "Show QR code" : "Show QR codes",
                   ),
             )
           : h(

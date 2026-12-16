@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@sigmasd/acp-chat": "^0.5.1",
+    "@sigmasd/tailnet": "link:../tailnet",
     "jsonc-parser": "^3.3.1",
     "transcribe-cpp": "^0.6.0"
   },

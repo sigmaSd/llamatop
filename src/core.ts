@@ -67,6 +67,8 @@ export interface Settings {
   gatewayKey: string;
   /** The gateway also on this computer's tailnet addresses (Tailscale), for the user's other devices. */
   tailnet: boolean;
+  /** There, the user's own devices (same Tailscale user, not tagged) need no key (src/gateway.ts). */
+  ownDevices: boolean;
   /** The speech model /v1/audio/transcriptions runs (src/speech.ts): its path; "" the first found, "off" none. */
   speechModel: string;
   /** The language assumed when a request names none ("en"…); "": the model tells, if it can. */
@@ -99,6 +101,7 @@ const defaults = (): Settings => ({
   gatewayPort: 9931,
   gatewayKey: randomUUID().replaceAll("-", ""),
   tailnet: false,
+  ownDevices: false,
   speechModel: "",
   speechLanguage: "",
   providerId: "llamatop",
@@ -182,6 +185,8 @@ export class Core {
   readonly #lastUsed = new Map<string, number>();
   /** Gateway requests under way, by run name. */
   readonly #inFlight = new Map<string, number>();
+  /** Per run, the user's other devices with a request to it under way, and how many each. */
+  readonly #usedBy = new Map<string, Map<string, number>>();
   #idleTimer: ReturnType<typeof setInterval> | undefined;
   #changeTimer: ReturnType<typeof setTimeout> | undefined;
   /** By run id (speeds.json). */
@@ -454,16 +459,29 @@ export class Core {
         const live = this.processes.live().filter((p) => p.phase === "ready");
         return live.length === 1 ? live[0] : null;
       },
-      used: (name: string) => {
+      used: (name: string, by?: string) => {
         this.#lastUsed.set(name, Date.now());
         this.#inFlight.set(name, (this.#inFlight.get(name) ?? 0) + 1);
+        if (by) {
+          const devices = this.#usedBy.get(name) ?? new Map<string, number>();
+          devices.set(by, (devices.get(by) ?? 0) + 1);
+          this.#usedBy.set(name, devices);
+        }
         this.changed();
       },
-      done: (name: string) => {
+      done: (name: string, by?: string) => {
         this.#lastUsed.set(name, Date.now());
         const n = (this.#inFlight.get(name) ?? 1) - 1;
         if (n > 0) this.#inFlight.set(name, n);
         else this.#inFlight.delete(name);
+        const devices = by ? this.#usedBy.get(name) : undefined;
+        if (devices && by) {
+          const left = (devices.get(by) ?? 1) - 1;
+          if (left > 0) devices.set(by, left);
+          else devices.delete(by);
+          if (!devices.size) this.#usedBy.delete(name);
+          this.changed();
+        }
       },
       unload: async (name: string) => {
         const run = this.runs.find((r) => r.name === name);
@@ -487,7 +505,11 @@ export class Core {
       },
     };
     const open = (tailnet?: Tailnet) =>
-      startGateway(runs, { port: this.settings.gatewayPort, key: () => this.settings.gatewayKey, tailnet });
+      startGateway(runs, {
+        port: this.settings.gatewayPort,
+        key: () => this.settings.gatewayKey,
+        tailnet: tailnet && { ...tailnet, ownDevices: () => this.settings.ownDevices },
+      });
     this.gatewayError = "";
     try {
       this.gateway = await open(this.tailnet?.addresses.length ? this.tailnet : undefined);
@@ -944,6 +966,7 @@ export class Core {
       gateway ||= (patch.tailnet === true) !== s.tailnet;
       s.tailnet = patch.tailnet === true;
     }
+    if ("ownDevices" in patch) s.ownDevices = patch.ownDevices === true; // read at each request
     if ("speechModel" in patch) {
       s.speechModel = str(patch.speechModel);
       this.speech.close(); // the next request loads the new one
@@ -1028,7 +1051,13 @@ export class Core {
         up: !!this.gateway,
         error: this.gatewayError,
         key: this.settings.gatewayKey,
-        tailnet: this.settings.tailnet ? { url: this.tailnetUrl() } : null,
+        tailnet: this.settings.tailnet
+          ? {
+              url: this.tailnetUrl(),
+              // whether "Your own devices don't need the key" can work: Tailscale's command answered
+              owners: !!this.tailnet?.peers,
+            }
+          : null,
       },
       ffmpeg: { path: this.ffmpeg.path(), install: this.ffmpeg.install },
       speech: (() => {
@@ -1089,6 +1118,8 @@ export class Core {
           memory: this.#estimate(run),
           context: Number(run.options.ctx) || m?.contextLength || 0,
           lastUsed: used(run.name),
+          // the user's other devices with a request to it under way (over the tailnet)
+          usedBy: [...(this.#usedBy.get(run.name)?.keys() ?? [])],
           // its speed on average, kept from its earlier starts: what it's like when it's not running
           speed:
             known && known.totals.written.seconds > 0

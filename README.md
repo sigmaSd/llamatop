@@ -29,7 +29,7 @@ are made too, but **untested**: [tell us how they do](https://github.com/sigmaSd
   One run at a time (the default): starting one stops the others, so two models never fight over the card. Turn on **Reachable from your
   tailnet** (Settings → Gateway) and your other devices on [Tailscale](https://tailscale.com), a phone or a
   laptop, can use it too, at this computer's tailnet name and with the gateway's key (Settings shows both as QR
-  codes to scan).
+  codes to scan). With **Your own devices don't need the key**, your own devices need only the address.
 - **Speech to text**: with a [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) model in a
   model folder (Cohere Transcribe, Whisper, Parakeet…), the gateway also writes down recordings:
   `POST /v1/audio/transcriptions` as OpenAI's (multipart, `file` and `language` if known), answered

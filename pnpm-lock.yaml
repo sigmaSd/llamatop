@@ -178,6 +178,9 @@ importers:
       '@sigmasd/acp-chat':
         specifier: ^0.5.1
         version: 0.5.1(transcribe-cpp@0.6.0)
+      '@sigmasd/tailnet':
+        specifier: link:../tailnet
+        version: link:../tailnet
       jsonc-parser:
         specifier: ^3.3.1
         version: 3.3.1
