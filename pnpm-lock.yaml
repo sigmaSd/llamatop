@@ -179,8 +179,8 @@ importers:
         specifier: ^0.5.1
         version: 0.5.1(transcribe-cpp@0.6.0)
       '@sigmasd/tailnet':
-        specifier: link:../tailnet
-        version: link:../tailnet
+        specifier: ^0.1.0
+        version: 0.1.0
       jsonc-parser:
         specifier: ^3.3.1
         version: 3.3.1
@@ -675,6 +675,10 @@ packages:
     peerDependenciesMeta:
       transcribe-cpp:
         optional: true
+
+  '@sigmasd/tailnet@0.1.0':
+    resolution: {integrity: sha512-aAS+N95tcwWR8lapZsObPXwtk6PDLs7xVWlXTMiflQKeZZagExfkQpdWZ10DrWgkTKYVSRJ8OToK7O6EGKkCVA==}
+    engines: {node: '>=24.11'}
 
   '@sindresorhus/is@4.6.0':
     resolution: {integrity: sha512-t09vSN3MdfsyCHoFcTRCH/iUtG7OJ0CsjzB8cjAmKc/va/kIgeDI/TxsigdncE/4be734m0cvIYwNaV4i2XqAw==}
@@ -2737,6 +2741,8 @@ snapshots:
   '@sigmasd/acp-chat@0.5.1(transcribe-cpp@0.6.0)':
     optionalDependencies:
       transcribe-cpp: 0.6.0
+
+  '@sigmasd/tailnet@0.1.0': {}
 
   '@sindresorhus/is@4.6.0': {}
 

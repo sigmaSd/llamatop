@@ -15,6 +15,7 @@ catalog:
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
   vite-plus: 1.8.0
 minimumReleaseAgeExclude:
+  - "@sigmasd/tailnet" # our own (github.com/sigmaSd/tailnet), released by its own CI
   - "@sigmasd/acp-chat" # our own: speech to text's engine (speech())
   # transcribe-cpp 0.6.0 (2026-12-07) before its 3 days, for Cohere Transcribe 2 (as in hifz, whose check of
   # 2026-12-08 found its API only adds to 0.5's): this version only, with its prebuilt packages; remove after
