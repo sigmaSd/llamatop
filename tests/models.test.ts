@@ -284,6 +284,13 @@ test("models: the thinking efforts a template lists for reasoning_effort are rea
     "{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}" +
     "{{ raise_exception('Unsupported reasoning_effort=' ~ reasoning_effort ~ '.') }}{%- endif -%}";
   expect(describeModel("/m/q.gguf", header(qwen4), 1)?.efforts).toEqual(["xhigh", "high", "low", "off"]);
+  // Muse Glimmer: the efforts are the keys of a map, and the one in the template's check is one of them
+  const muse =
+    "{%- set reasoning_effort = reasoning_effort | default('xhigh', true) -%}" +
+    "{%- set reasoning_effort_map = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512} -%}" +
+    "{%- if not (reasoning_effort is string and reasoning_effort in reasoning_effort_map) -%}" +
+    "{{ raise_exception('Invalid reasoning_effort') }}{%- endif -%}";
+  expect(describeModel("/m/m.gguf", header(muse), 1)?.efforts).toEqual(["low", "medium", "high", "xhigh"]);
   // gpt-oss style: the value is used as it is, any one taken
   expect(
     describeModel("/m/g.gguf", header("Reasoning: {{ reasoning_effort | default('medium') }}"), 1)?.efforts,

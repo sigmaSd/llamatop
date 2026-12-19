@@ -42,7 +42,7 @@ export interface ModelFile {
    * (Qwen 3, Qwen4). A template that thinks without reading it can't be stopped from thinking. */
   thinkingSwitch?: boolean;
   /** The thinking efforts its template accepts (reasoning_effort), when it lists them: Qwen4's are xhigh, high,
-   * low and off, and llama-server refuses the others ("medium"). A template that lists none takes any. */
+   * low and off, and llama-server refuses the others ("medium"); Muse Glimmer's are low to xhigh. A template that lists none takes any. */
   efforts?: string[];
   /** mmproj files next to it (a model's possible eyes). */
   mmproj: string[];
@@ -303,8 +303,8 @@ interface Seen {
 }
 
 /** 2: token tables in bytes, measured from the tensor lists, and later parts read for theirs; 3: sampling; 4: speech
- * models (kind "speech"). */
-const SEEN = 6;
+ * models (kind "speech"); 7: efforts listed as a map's keys (Muse Glimmer). */
+const SEEN = 7;
 
 /** The .gguf files under `root`, `depth` levels down (hidden folders and node_modules skipped). */
 async function ggufsUnder(root: string, depth: number, out: string[]) {
@@ -473,10 +473,13 @@ export function memoryEstimate(
   return { weights, mmproj, kv, mtp: guess, tokenTable, disk, total: weights + mmproj + kv + guess, tokens };
 }
 
-/** The efforts a template lists for reasoning_effort (`reasoning_effort not in ('xhigh', 'high', 'low', 'off')`). */
+/** The efforts a template lists for reasoning_effort, as a list (`reasoning_effort not in ('xhigh', 'high', 'low',
+ * 'off')`, Qwen4) or as the keys of a map (`reasoning_effort_map = {'low': 8, 'high': 256}`, Muse Glimmer). */
 function efforts(template: string): { efforts?: string[] } {
   const found = new Set<string>();
   for (const m of template.matchAll(/reasoning_effort\s+(?:not\s+)?in\s*[([]([^)\]]*)[)\]]/g))
     for (const q of m[1].matchAll(/['"]([\w-]+)['"]/g)) found.add(q[1]);
+  for (const m of template.matchAll(/reasoning_effort\w*\s*=\s*\{([^}]*)\}/g))
+    for (const q of m[1].matchAll(/['"]([\w-]+)['"]\s*:/g)) found.add(q[1]);
   return found.size ? { efforts: [...found] } : {};
 }
