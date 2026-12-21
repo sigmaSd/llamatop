@@ -9,13 +9,14 @@
 //   speeds.json     each run's speed over its starts with the same settings (so it's known while stopped)
 //   pids.json       the llama-servers running, to stop them after a crash (src/processes.ts)
 //   bench.json      each run's last measuring (src/bench.ts), as it would be shared
+//   agent.curl      what an agent's curl needs to ask llamatop, once its skill is installed (src/skill.ts)
 //   awake.json      the graphics cards kept awake, to put them back after a crash (src/awake.ts)
 //   llama.cpp/      the llama.cpp build llamatop downloaded, if it did (src/llamacpp.ts)
 // And, as runs change, llamatop's own provider in pi's and opencode's configs (syncClients).
 
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { arch, cpus, homedir, release, totalmem, version } from "node:os";
+import { arch, cpus, freemem, homedir, release, totalmem, version } from "node:os";
 import { dirname, join } from "node:path";
 import { Awake } from "./awake.ts";
 import { CONTEXT, measure, type Results, type Step, TEST, thinkingOff } from "./bench.ts";
@@ -63,6 +64,16 @@ import {
 } from "./runs.ts";
 
 import { checkRecord, isRepo, type SharedFile, type SharedRun } from "./record.ts";
+import {
+  type AgentRequest,
+  answerAgent,
+  type Change,
+  changed as withChange,
+  fetchAll,
+  type Search,
+  type Try,
+} from "./search.ts";
+import * as skill from "./skill.ts";
 import {
   backendOf,
   buildOf,
@@ -278,6 +289,19 @@ export class Core {
   /** By run id (bench.json). */
   #benches: Record<string, Bench>;
 
+  /** The settings an agent is having tried on a run (src/search.ts), or had tried last. */
+  search: Search | null = null;
+  #searching: Promise<void> | null = null;
+  /** The searches of the last hours, for Search.round. */
+  #searches: { model: string; at: number }[] = [];
+  /** What the tries measured, by their settings, until llamatop closes: the same ones asked again aren't measured again,
+   * and a run saved from any of them has its figures. */
+  readonly #tried = new Map<string, Bench>();
+  /** The runs up when it began: one may be the agent's own model, whose next request waits for the end (ensure). */
+  #askers = new Set<string>();
+  /** The run being tried: in no list, no file, and no config. */
+  #trial: Run | null = null;
+
   readonly speech: SpeechToText;
   /** ffmpeg, which speech to text needs: where it is, or how to install it (src/ffmpeg.ts). */
   readonly ffmpeg = new Ffmpeg();
@@ -353,6 +377,7 @@ export class Core {
     const reaped = this.processes.reap();
     if (reaped) console.log(`Stopped ${reaped} llama-server(s) left running by a previous llamatop`);
     await this.startGateway();
+    this.#syncSkill();
     this.#idleTimer = setInterval(() => void this.unloadIdle(), 30_000);
     this.#idleTimer.unref?.();
     await this.scan();
@@ -574,6 +599,7 @@ export class Core {
         if (!run) throw new GatewayError(404, `llamatop has no run named "${name}"`);
         await this.processes.stop(run.id);
       },
+      agent: (req: AgentRequest) => answerAgent(this, req),
       speech: () => {
         const m = this.speechModel();
         return m ? { name: speechName(m) } : null;
@@ -634,6 +660,8 @@ export class Core {
   async ensure(name: string): Promise<Running> {
     const run = this.runs.find((r) => r.name === name);
     if (!run) throw new GatewayError(404, `llamatop has no run named "${name}"`);
+    // the model that asked for a search was stopped for it: its next request has the answer to read, so it waits
+    if (this.#searching && this.#askers.has(name)) await this.#searching;
     // another request beside the test would slow both, and the figures would be wrong
     if (this.bench)
       throw new GatewayError(503, "llamatop is measuring a run's speed: try again in a few minutes");
@@ -655,7 +683,7 @@ export class Core {
   // ------------------------------------------------------------------ runs
 
   run(id: string): Run {
-    const r = this.runs.find((x) => x.id === id);
+    const r = this.#trial?.id === id ? this.#trial : this.runs.find((x) => x.id === id);
     if (!r) throw new UserError("That run no longer exists");
     return r;
   }
@@ -675,9 +703,17 @@ export class Core {
 
   /** A new run of the model at `path`, with nothing set: llama-server's own defaults. */
   createRun(path: string): Run {
+    const run = this.newRun(path);
+    this.runs.push(run);
+    this.#saveRuns();
+    return run;
+  }
+
+  /** The same, not kept: what a model is first tried with. */
+  newRun(path: string): Run {
     const m = this.model(path);
     if (!m || m.kind !== "model") throw new UserError("Pick a model file");
-    const run: Run = {
+    return {
       id: randomUUID(),
       name: nameFor(m.file, this.#names()),
       model: m.path,
@@ -700,9 +736,6 @@ export class Core {
       clients: this.installedClients(),
       caps: { tools: m.tools, reasoning: m.reasoning },
     };
-    this.runs.push(run);
-    this.#saveRuns();
-    return run;
   }
 
   /** The same run under another name: the way to try another setting without losing this one. */
@@ -981,7 +1014,40 @@ export class Core {
    */
   async benchRun(id: string): Promise<void> {
     const run = structuredClone(this.run(id));
+    const live = this.#canMeasure(run);
+    const stop = new AbortController();
+    this.#benchStop = stop;
+    try {
+      await this.#alone(live, run, async () => {
+        this.#benches[id] = await this.#measured(run, stop.signal);
+        this.#saveBenches();
+      });
+    } catch (e) {
+      if (stop.signal.aborted) throw new UserError("Measuring cancelled");
+      throw e instanceof UserError ? e : new UserError(`Could not measure it: ${(e as Error).message}`);
+    }
+  }
+
+  /** The runs that are up, when `run` can be measured now; throws why it can't. */
+  #canMeasure(run: Run): Running[] {
     if (this.bench) throw new UserError("A run is already being measured");
+    this.#roomForTest(run);
+    const live = this.processes.live();
+    const busy = live.find((p) => this.#inFlight.get(p.name) || p.speed.busy);
+    if (busy) throw new UserError(`${busy.name} is answering: try again when it's done`);
+    return live;
+  }
+
+  /** Waits, `ms` at most, for the runs to have nothing to answer: an agent's own request has just ended when it asks for
+   * a search, and what the servers say of themselves is read every 3 s. */
+  async quiet(ms = 15_000) {
+    const end = Date.now() + ms;
+    while (Date.now() < end && this.processes.live().some((p) => this.#inFlight.get(p.name) || p.speed.busy))
+      await new Promise((r) => setTimeout(r, 200));
+  }
+
+  /** Throws when the run's model is gone, or its context is too small for the test. */
+  #roomForTest(run: Run) {
     const model = this.model(run.model);
     if (!model) throw new UserError("Its model is missing");
     const context = Number(run.options.ctx) || model.contextLength;
@@ -990,48 +1056,216 @@ export class Core {
       throw new UserError(
         `The test needs ${CONTEXT} tokens of context${slots > 1 ? " for each slot" : ""}: this run has ${Math.floor(context / slots)}`,
       );
-    const live = this.processes.live();
-    const busy = live.find((p) => this.#inFlight.get(p.name) || p.speed.busy);
-    if (busy) throw new UserError(`${busy.name} is answering: try again when it's done`);
+  }
 
-    const stop = new AbortController();
-    this.#benchStop = stop;
-    const startedAt = Date.now();
-    const step = (s: Step) => {
-      this.bench = { ...s, runId: id, startedAt };
-      this.changed();
-    };
-    step({ step: 0, steps: 5, what: "Loading the model" });
+  /** Do `work` with nothing else on the cards: the `live` runs are stopped first, and up again at the end. */
+  async #alone(live: Running[], run: Run, work: () => Promise<void>) {
+    this.bench = { step: 0, steps: 5, what: "Loading the model", runId: run.id, startedAt: Date.now() };
+    this.changed();
     try {
       await Promise.all(live.map((p) => this.processes.stop(p.runId)));
-      stop.signal.throwIfAborted();
-      const p = await this.startRun(id);
-      stop.signal.throwIfAborted();
-      const results = await measure(p, { template: thinkingOff(model), signal: stop.signal, onStep: step });
-      const memory = memoryOf(p.placement, runArgs(run, this.can(run)));
-      let record: SharedRun | null = null;
-      let why = "";
-      try {
-        record = checkRecord(await this.#record(run, model, p, results, memory));
-      } catch (e) {
-        why = (e as Error).message;
-      }
-      this.#benches[id] = { launched: p.launched, at: Date.now(), results, memory, record, why };
-      this.#saveBenches();
-    } catch (e) {
-      if (stop.signal.aborted) throw new UserError("Measuring cancelled");
-      throw e instanceof UserError ? e : new UserError(`Could not measure it: ${(e as Error).message}`);
+      await work();
     } finally {
       this.bench = null;
       this.#benchStop = null;
       this.#lastUsed.set(run.name, Date.now()); // the idle timer starts from here
-      if (!live.some((p) => p.runId === id)) await this.processes.stop(id);
+      if (!live.some((p) => p.runId === run.id)) await this.processes.stop(run.id);
       for (const p of live) {
-        if (p.runId === id || !this.runs.some((r) => r.id === p.runId)) continue;
+        if (p.runId === run.id || !this.runs.some((r) => r.id === p.runId)) continue;
         void this.startRun(p.runId).catch(() => {}); // its page says what went wrong
       }
       this.changed();
     }
+  }
+
+  /** Start the run and measure it. */
+  async #measured(run: Run, signal: AbortSignal): Promise<Bench> {
+    const model = this.model(run.model)!;
+    const startedAt = Date.now();
+    const step = (s: Step) => {
+      this.bench = { ...s, runId: run.id, startedAt };
+      this.changed();
+    };
+    step({ step: 0, steps: 5, what: "Loading the model" });
+    signal.throwIfAborted();
+    const p = await this.startRun(run.id);
+    signal.throwIfAborted();
+    const results = await measure(p, { template: thinkingOff(model), signal, onStep: step });
+    const memory = memoryOf(p.placement, runArgs(run, this.can(run)));
+    let record: SharedRun | null = null;
+    let why = "";
+    try {
+      record = checkRecord(await this.#record(run, model, p, results, memory));
+    } catch (e) {
+      why = (e as Error).message;
+    }
+    return { launched: p.launched, at: Date.now(), results, memory, record, why };
+  }
+
+  // ------------------------------------------------------------------ trying settings for an agent (src/search.ts)
+
+  #key(run: Run) {
+    return launchKey(this.binaryFor(run), runArgs(run, this.can(run)), run.env);
+  }
+
+  /** The same, whatever the run's name. */
+  #settingsKey(run: Run) {
+    return this.#key({ ...run, name: "" });
+  }
+
+  /** A run's last measuring, when it's of the settings it has now. */
+  measuredAsIs(run: Run): Bench | null {
+    const b = this.#benches[run.id];
+    return b?.launched === this.#key(run) ? b : null;
+  }
+
+  /**
+   * Try `changes` on `base` (a run, or newRun's), one after the other, each measured alone; `base` itself first unless
+   * it was already. No run is touched: each try is a copy that's gone after. Everything that can be wrong with the asking
+   * is thrown at once; then `search` fills in, and the promise returned with it resolves at the end.
+   */
+  beginSearch(base: Run, changes: Change[]): { search: Search; done: Promise<void> } {
+    base = structuredClone(base);
+    const asIs = this.measuredAsIs(base);
+    const tries: Try[] = [
+      { change: {}, run: base, ...(asIs ? { results: asIs.results, memory: asIs.memory } : {}) },
+      ...changes.map((change) => {
+        const run = withChange(base, change, this.binaries);
+        const before = this.#tried.get(this.#settingsKey(run));
+        return { change, run, ...(before ? { results: before.results, memory: before.memory } : {}) };
+      }),
+    ];
+    for (const t of tries) {
+      this.#roomForTest(t.run);
+      if (t.change.mtp === "on" && !this.model(t.run.model)!.mtp)
+        throw new UserError("mtp: this model has no layer to guess ahead with. Try ngram instead");
+    }
+    const live = this.#canMeasure(base);
+    const stop = new AbortController();
+    this.#benchStop = stop;
+    const now = Date.now();
+    this.#searches = [
+      ...this.#searches.filter((s) => now - s.at < 3 * 3_600_000),
+      { model: base.model, at: now },
+    ];
+    const round = this.#searches.filter((s) => s.model === base.model).length;
+    const search: Search = { name: base.name, tries, startedAt: now, endedAt: 0, cancelled: false, round };
+    this.search = search;
+    this.#askers = new Set(live.map((p) => p.name));
+    const done = this.#alone(live, { ...base, id: "" }, async () => {
+      const usual = await this.#hostNeed({ ...structuredClone(base), id: randomUUID() });
+      for (const t of tries) {
+        if (t.results) continue;
+        if (stop.signal.aborted) break;
+        await this.#tryOne(t, base, usual, stop.signal);
+        this.changed();
+      }
+    })
+      .catch((e: Error) => console.error(`Trying settings: ${e.message}`))
+      .finally(() => {
+        search.cancelled = stop.signal.aborted;
+        search.endedAt = Date.now();
+        this.#searching = null;
+        this.changed();
+      });
+    this.#searching = done;
+    return { search, done };
+  }
+
+  async #tryOne(t: Try, base: Run, usual: number, signal: AbortSignal) {
+    const trial: Run = { ...structuredClone(t.run), id: randomUUID() };
+    try {
+      const tooBig = this.#tooBig(await this.#hostNeed(trial), usual);
+      if (tooBig) throw new Error(tooBig);
+      const b = await this.#measured(trial, signal);
+      Object.assign(t, { results: b.results, memory: b.memory });
+      this.#tried.set(this.#settingsKey(trial), b);
+      // the run as it is: its page has the figures too
+      if (!Object.keys(t.change).length && this.runs.some((r) => r.id === base.id)) {
+        this.#benches[base.id] = b;
+        this.#saveBenches();
+      }
+    } catch (e) {
+      t.error = signal.aborted ? "cancelled" : (e as Error).message;
+    } finally {
+      await this.processes.stop(trial.id);
+      this.processes.forget(trial.id);
+      this.#trial = null;
+      this.#cacheRams.delete(trial.id);
+      this.#speedBase.delete(trial.id);
+      if (this.#speeds[trial.id]) {
+        delete this.#speeds[trial.id];
+        this.#saveSpeeds();
+      }
+    }
+  }
+
+  /**
+   * Why a try would take more of the computer's memory than there is ("": it doesn't, or nothing says). An agent asks for
+   * things a person would think twice about, and a computer out of memory takes everything open with it. What the run
+   * already takes as it is (`usual`) is the user's own choice, and goes.
+   */
+  #tooBig(need: number, usual: number): string {
+    const free = freemem() / 2 ** 20;
+    return need > usual + 512 && need > free - 2048
+      ? `not tried: it needs ${(need / 1024).toFixed(1)} GB of the computer's memory, and ${(free / 1024).toFixed(1)} GB are free`
+      : "";
+  }
+
+  /** What the run being tried keeps in the computer's memory, in MiB, as llama.cpp works it out (0: it can't say). A
+   * mapped model doesn't count: the system drops its pages as it needs to. */
+  async #hostNeed(run: Run): Promise<number> {
+    this.#trial = run;
+    const { fit } = await this.fit(run.id);
+    return fit ? fit.host.context + fit.host.compute + (mapped(run) ? 0 : fit.host.model) : 0;
+  }
+
+  /** Keep `run` (a try's, or any copy) as a new run named `name`; its figures come with it when it was measured. */
+  keepRun(run: Run, name: string): { run: Run; measured: boolean } {
+    const kept: Run = {
+      ...structuredClone(run),
+      id: randomUUID(),
+      name: nameFor(cleanName(name) || run.name, this.#names()),
+      clients: this.installedClients(),
+    };
+    const tried = this.#tried.get(this.#settingsKey(kept));
+    const at = this.runs.findIndex((r) => r.id === run.id);
+    this.runs.splice(at < 0 ? this.runs.length : at + 1, 0, kept);
+    if (tried) {
+      this.#benches[kept.id] = { ...tried, launched: this.#key(kept) };
+      this.#saveBenches();
+    }
+    this.#saveRuns();
+    return { run: kept, measured: !!tried };
+  }
+
+  /** What others shared, for an agent to start from; a test gives its own. */
+  sharedRuns = fetchAll;
+
+  /** The cards the default build can use (asked once). */
+  async cards() {
+    return (
+      (await this.#answer(() => this.#builds.cards(this.binaryFor({ binary: "" } as Run), () => {}))) ?? []
+    );
+  }
+
+  /** The skill that tells agents how to ask (src/skill.ts), in the user's skill folders or out of them. */
+  setSkill(on: boolean) {
+    if (on) skill.install(this.dir, this.gatewayPort(), this.settings.gatewayKey);
+    else skill.remove(this.dir);
+    this.changed();
+  }
+  /** Installed and ours: its address and key follow the settings. */
+  #syncSkill() {
+    if (skill.installed(this.dir) !== "yes") return;
+    try {
+      skill.install(this.dir, this.gatewayPort(), this.settings.gatewayKey);
+    } catch (e) {
+      console.error(`The agents' skill: ${(e as Error).message}`);
+    }
+  }
+  gatewayPort() {
+    return this.gateway?.port ?? this.settings.gatewayPort;
   }
 
   /** Why the last measuring stopped short, and of which run ("": it didn't). */
@@ -1177,8 +1411,7 @@ export class Core {
         `You don't have ${missing.join(", nor ")}. Put it in a model folder, look for models again, then retry`,
       );
 
-    const cards =
-      (await this.#answer(() => this.#builds.cards(this.binaryFor({ binary: "" } as Run), () => {}))) ?? [];
+    const cards = await this.cards();
     const need = Math.max(0, ...shared.computer.cards.map((c) => c.mib));
     // a 16 GB card says 16368 or 16384 MiB
     const smaller = (byUse(cards)[0]?.mib ?? 0) < need * 0.97;
@@ -1341,6 +1574,7 @@ export class Core {
         }
       }
     }
+    this.#syncSkill();
     this.syncClients(); // the gateway's address, its key, the provider id: all in the configs
   }
 
@@ -1430,6 +1664,16 @@ export class Core {
       models: this.models,
       bench: this.bench,
       benchError: this.benchError,
+      // an agent's search under way, for the strip over every page
+      search:
+        this.search && !this.search.endedAt
+          ? {
+              name: this.search.name,
+              done: this.search.tries.filter((t) => t.results || t.error).length,
+              total: this.search.tries.length,
+            }
+          : null,
+      skill: skill.installed(this.dir),
       runs: this.runs.map((run) => {
         const p = this.processes.get(run.id);
         const m = this.model(run.model);

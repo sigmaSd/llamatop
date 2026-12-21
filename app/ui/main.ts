@@ -319,7 +319,24 @@ function renderSide() {
   });
   // a run that had the focus keeps it through the redraw (Alt+arrow moves it again)
   const focused = (document.activeElement as HTMLElement | null)?.dataset?.run;
+  const search = state.search;
   side.replaceChildren(
+    // an agent's search (src/search.ts) stops the runs for a while: said wherever the user is, with the way out
+    ...(search
+      ? [
+          h(
+            "div",
+            { class: "card", style: "margin-bottom: 12px" },
+            h("div", null, "An agent is trying settings"),
+            h("div", { class: "sub" }, `${search.name}: ${search.done} of ${search.total} measured`),
+            h(
+              "button",
+              { class: "small", style: "margin-top: 8px", onclick: () => act(() => post("bench-cancel")) },
+              "Cancel",
+            ),
+          ),
+        ]
+      : []),
     h(
       "div",
       { class: "side-head" },
@@ -2676,6 +2693,35 @@ function settingsView() {
         "p",
         { style: "margin-top: 12px" },
         h("button", { onclick: () => go({ kind: "clients" }) }, icon("file"), "Their configs…"),
+      ),
+    ),
+
+    h("h2", null, "Let an agent find the best settings"),
+    h(
+      "div",
+      { class: "card" },
+      h(
+        "label",
+        { class: "switch" },
+        h("input", {
+          type: "checkbox",
+          "data-f": "skill",
+          checked: s.skill === "yes",
+          disabled: s.skill === "other",
+          onchange: (e: Event) => act(() => post("skill", { on: (e.target as HTMLInputElement).checked })),
+        }),
+        h(
+          "span",
+          null,
+          "The llamatop skill",
+          h(
+            "small",
+            null,
+            s.skill === "other"
+              ? "Another skill named llamatop is in ~/.agents/skills: move it away to use this one."
+              : 'For Claude Code, Codex, pi, opencode and others. Ask one: "find the fastest llamatop settings for my model". It measures them here, saves only new runs, and never changes yours.',
+          ),
+        ),
       ),
     ),
 

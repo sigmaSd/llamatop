@@ -30,6 +30,8 @@ shared with llamatop.
 - **Measure it, share it**: the same speed test for every run (reading, writing, rewriting a file), to compare your
   settings. Share a result and it's on [llamatop runs](https://sigmasd.github.io/llamatop-runs/), a site to search
   what runs well on which card; paste a run's link into New run to use its settings yourself.
+- **Let an agent find the best settings**: turn on the llamatop skill (Settings) and ask Claude Code, Codex, pi or
+  opencode for the fastest settings for a model. It measures them on your computer and saves the best as a new run.
 - **One address for every run**: a gateway on `127.0.0.1:9931/v1` (OpenAI-compatible) hands each request to the
   run named in its `model`, starting it first if it's set to start on request, and `POST /models/unload {"model": …}` stops one.
   One run at a time (the default): starting one stops the others, so two models never fight over the card. Turn on **Reachable from your

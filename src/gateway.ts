@@ -5,7 +5,8 @@
 // request" (src/core.ts ensure). GET /v1/models lists the runs; POST /models/unload {"model": name} stops one
 // (llama.cpp's router has the same), so a client that started a run on request can give its memory back.
 // POST /v1/audio/transcriptions (OpenAI's: multipart with `file`, and `language` if known) writes down speech with
-// the speech model (src/speech.ts), listed in /v1/models with meta.kind "transcribe".
+// the speech model (src/speech.ts), listed in /v1/models with meta.kind "transcribe". /llamatop/… is for agents finding the
+// best settings for this computer (src/search.ts), from this computer only.
 //
 // Who may use it: requests addressed to 127.0.0.1 / localhost on its port only (no DNS rebinding from a web
 // page), carrying the gateway's key (Authorization: Bearer, written into pi's and opencode's configs). No
@@ -21,6 +22,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { Readable } from "node:stream";
 import type { Device } from "@sigmasd/tailnet";
 import type { Running } from "./processes.ts";
+import type { AgentRequest } from "./search.ts";
 
 export interface GatewayRuns {
   /**
@@ -37,6 +39,8 @@ export interface GatewayRuns {
   done(name: string, by?: string): void;
   /** Stops the run named; throws a GatewayError when there's none of that name. */
   unload(name: string): Promise<void>;
+  /** What an agent asks at /llamatop/… (src/search.ts): text, written as it comes; throws what's wrong with the asking. */
+  agent?(req: AgentRequest): Promise<void>;
   /** The speech model, when there's one (its id in /v1/models). */
   speech(): { name: string } | null;
   /** The words in a recording; throws a GatewayError when there's no speech model. */
@@ -237,6 +241,31 @@ export async function startGateway(
     if (req.method === "GET" && path === "/health") {
       res.writeHead(200, { "content-type": "application/json" });
       return res.end('{"status":"ok"}');
+    }
+
+    if (path === "/llamatop" || path.startsWith("/llamatop/")) {
+      if (!loopback(req) || !runs.agent) return error(res, 403, "only from the computer llamatop runs on");
+      const text = { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" };
+      const write = (line: string) => {
+        if (res.closed) return; // it gave up waiting: what was begun goes on (GET /llamatop/result)
+        if (!res.headersSent) res.writeHead(200, text);
+        res.write(`${line}\n`);
+      };
+      try {
+        const sent = req.method === "POST" ? (await readBody(req)).toString("utf8") : "";
+        await runs.agent({
+          method: req.method ?? "GET",
+          name: path.slice("/llamatop/".length),
+          query: url.searchParams,
+          body: sent,
+          write,
+        });
+      } catch (e) {
+        // plain words: a model reads them, and tries again
+        if (!res.headersSent) res.writeHead(e instanceof GatewayError ? e.status : 400, text);
+        if (!res.closed) res.write(`Error: ${(e as Error).message}\n`);
+      }
+      return res.end();
     }
 
     const body = req.method === "GET" || req.method === "HEAD" ? Buffer.alloc(0) : await readBody(req);

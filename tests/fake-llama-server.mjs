@@ -28,6 +28,10 @@ const alias = arg("-a");
 const started = Date.now();
 let processing = 0; // the requests under way, for /metrics
 console.log(`fake llama-server for ${alias} on ${port}`);
+if (arg("-t") === "666") {
+  console.error("error: this computer can't have that many threads (fake)"); // a setting that doesn't work
+  process.exit(1);
+}
 if (process.env.FAKE_FAIL) {
   setTimeout(() => {
     console.error("error: failed to load model (fake)");
@@ -83,7 +87,7 @@ createServer((req, res) => {
               prompt_n: 5000,
               prompt_ms: 10_000,
               predicted_n: words,
-              predicted_ms: words * 25,
+              predicted_ms: words * (arg("-ub") === "1024" ? 12.5 : 25), // a setting that helps
               ...(args.includes("--spec-type") ? { draft_n: 200, draft_n_accepted: 120 } : {}),
             },
           });

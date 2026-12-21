@@ -64,6 +64,7 @@ function actions(core: Core): Record<string, (b: Record<string, unknown>) => unk
     "bench-cancel": () => core.cancelBench(),
     "run-share": (b) => core.shareRun(str(b.id), str(b.repo)),
     "run-from-shared": (b) => core.useShared(str(b.link)),
+    skill: (b) => core.setSkill(b.on === true),
     "client-remove-provider": (b) => core.removeProvider(client(b.client), str(b.id)),
     settings: (b) => core.setSettings(b),
     "cards-allow": () => core.allowCards(),
