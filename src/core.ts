@@ -70,6 +70,8 @@ import {
   fetchShared,
   fingerprint,
   LLAMA_CPP,
+  byUse,
+  visionApart,
   sendUrl,
   sharedFile,
   sharedId,
@@ -1064,6 +1066,9 @@ export class Core {
     const known = await this.#answer(() => this.#builds.cards(binary, () => {}));
     const used = cardsUsed(p.placement);
     const cards = (known ?? []).filter((c) => used.includes(c.name));
+    const apart = (known ?? []).some((c) => c.name === sorted.visionOn && !used.includes(c.name));
+    // a value that's no card (none, a typo) isn't shared, and that's said
+    if (sorted.visionOn && !apart && !used.includes(sorted.visionOn)) sorted.leftOut.push("-mmdev");
     const build =
       this.binaries.find((b) => b.path === binary) ?? (await this.#answer(() => this.#build(run)));
     const about = buildOf(build?.version ?? "");
@@ -1083,7 +1088,7 @@ export class Core {
       },
       ...(sorted.draft ? { draft: await sharedFile(sorted.draft, this.model(sorted.draft)?.size) } : {}),
       loras: await Promise.all(sorted.loras.map((l) => sharedFile(l))),
-      vision: !!run.mmproj,
+      vision: !!run.mmproj && (apart ? "other card" : true),
       flags: sorted.flags,
       env: sorted.env,
       leftOut: sorted.leftOut,
@@ -1176,7 +1181,7 @@ export class Core {
       (await this.#answer(() => this.#builds.cards(this.binaryFor({ binary: "" } as Run), () => {}))) ?? [];
     const need = Math.max(0, ...shared.computer.cards.map((c) => c.mib));
     // a 16 GB card says 16368 or 16384 MiB
-    const smaller = Math.max(0, ...cards.map((c) => c.mib)) < need * 0.97;
+    const smaller = (byUse(cards)[0]?.mib ?? 0) < need * 0.97;
     if (smaller) notes.push("Your card is smaller than theirs: llama.cpp decides what goes on it.");
     if (shared.build.repo && shared.build.repo !== LLAMA_CPP)
       notes.push(`It was measured with a build of ${shared.build.repo}: yours may lack some of its flags.`);
@@ -1186,6 +1191,11 @@ export class Core {
     Object.assign(run, toRun(shared, { draft, loras }, smaller));
     if (!shared.vision) run.mmproj = "";
     else if (!run.mmproj) notes.push("It read pictures: you don't have this model's vision file (mmproj).");
+    else if (shared.vision === "other card") {
+      run.extraArgs = [run.extraArgs, ...visionApart(cards)].filter(Boolean).join(" ");
+      if (cards.length < 2)
+        notes.push("It read pictures on a second card. You have one, so your processor reads them, slower.");
+    }
     this.#saveRuns();
     return { id: run.id, notes };
   }

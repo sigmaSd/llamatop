@@ -6,6 +6,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { open, realpath, stat } from "node:fs/promises";
 import { basename, dirname } from "node:path";
+import type { Card } from "./binaries.ts";
 import { checkRecord, ENV, FLAGS, isRepo, REPO, type SharedFile, type SharedRun, SITE } from "./record.ts";
 import { cleanOptions, OPTIONS, quote, type Run } from "./runs.ts";
 
@@ -15,7 +16,7 @@ const NAMES = new Map(
 /**
  * Flags left out without a word: they don't change what the test measures (names, sampling, thinking, the memory for
  * saved conversations), or name the cards the model is on, which the record says in its own way. A card of its own for
- * the vision model or the drafter is named: without it, they take the model's.
+ * the drafter is named: without it, it takes the model's.
  */
 const QUIET = new Set(
   (
@@ -34,11 +35,13 @@ export interface Sorted {
   /** The files the command names, by path. */
   draft: string;
   loras: string[];
+  /** The card asked for the vision model (-mmdev), by its name here; "" for the model's. */
+  visionOn: string;
 }
 
 /** What of a run's command (src/runs.ts runArgs) and environment is shared: the last one said counts, as in llama.cpp. */
 export function sortArgs(args: string[], env: Record<string, string> = {}): Sorted {
-  const out: Sorted = { flags: {}, env: {}, leftOut: [], draft: "", loras: [] };
+  const out: Sorted = { flags: {}, env: {}, leftOut: [], draft: "", loras: [], visionOn: "" };
   const left = new Set<string>();
   for (let i = 0; i < args.length; i++) {
     if (!isFlag(args[i])) continue;
@@ -47,6 +50,7 @@ export function sortArgs(args: string[], env: Record<string, string> = {}): Sort
     if (flag === "-m" || flag === "--model" || QUIET.has(flag)) continue;
     if (flag === "--lora") out.loras.push(value);
     else if (DRAFT.has(flag)) out.draft = value;
+    else if (flag === "-mmdev" || flag === "--mmproj-device") out.visionOn = value;
     else {
       const name = NAMES.get(flag);
       if (name && FLAGS[name].value.test(value)) out.flags[name] = value;
@@ -176,6 +180,20 @@ export async function fetchShared(id: string, site = SITE): Promise<SharedRun> {
   // what the bot adds when it takes one in: who sent it, and where
   const { by: _by, issue: _issue, id: _id, ...record } = JSON.parse(text) as Record<string, unknown>;
   return checkRecord(record);
+}
+
+/** An integrated card, by its label: its memory is the computer's, and llama.cpp uses it last. */
+const isIntegrated = (label: string) =>
+  /\b\d{3}M\b|\b(UHD|Iris|Vega)\b|Radeon(\(TM\))? Graphics|Arc(\(TM\))? Graphics/i.test(label);
+
+/** This computer's cards, the one llama.cpp puts a model on first. */
+export const byUse = (cards: Card[]) =>
+  [...cards].sort((a, b) => Number(isIntegrated(a.label)) - Number(isIntegrated(b.label)) || b.mib - a.mib);
+
+/** The arguments that put the vision model on another card than the model's, as a shared run had it: the last of this
+ * computer's, or the processor when there's only one. */
+export function visionApart(cards: Card[]): string[] {
+  return cards.length > 1 ? ["-mmdev", byUse(cards).at(-1)!.name] : ["--no-mmproj-offload"];
 }
 
 /**

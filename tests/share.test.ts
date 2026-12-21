@@ -7,7 +7,17 @@ import { median, thinkingOff } from "../src/bench.ts";
 import { checkRecord, type SharedRun, SITE } from "../src/record.ts";
 import { Core, UserError } from "../src/core.ts";
 import { type Run, runArgs } from "../src/runs.ts";
-import { buildRepo, fingerprint, hubRepo, sendUrl, sharedId, sortArgs, toRun } from "../src/share.ts";
+import {
+  buildRepo,
+  byUse,
+  fingerprint,
+  hubRepo,
+  sendUrl,
+  sharedId,
+  sortArgs,
+  toRun,
+  visionApart,
+} from "../src/share.ts";
 
 // Windows can't start the stand-in llama-server, a Node script, as a program (tests/gateway.test.ts)
 const spawns = test.skipIf(process.platform === "win32");
@@ -173,11 +183,20 @@ test("a file's fingerprint: the same for a copy, another for a change; its Huggi
   expect(hubRepo("/h/models/K2.gguf")).toBeUndefined();
 });
 
-test("a vision model or drafter on a card of its own is said, the model's own cards aren't", () => {
-  expect(sortArgs(["-dev", "Vulkan1", "-mmdev", "Vulkan0", "-devd", "Vulkan0"]).leftOut).toEqual([
-    "-mmdev",
-    "-devd",
-  ]);
+test("a vision model on a card of its own: said without the card's name here, and put on this computer's other card", () => {
+  const s = sortArgs(["-dev", "Vulkan1", "-mmdev", "Vulkan0", "-devd", "Vulkan0"]);
+  expect(s.visionOn).toBe("Vulkan0");
+  expect(s.leftOut).toEqual(["-devd"]);
+
+  const igpu = { name: "Vulkan0", label: "AMD Radeon 760M Graphics (RADV PHOENIX)", mib: 32000 };
+  const card = { name: "Vulkan1", label: "AMD Radeon RX 7600 XT (RADV NAVI33)", mib: 16368 };
+  const arc = { name: "SYCL0", label: "Intel(R) Arc(TM) A770 Graphics", mib: 15473 };
+  const uhd = { name: "SYCL1", label: "Intel(R) UHD Graphics 770", mib: 30000 };
+  expect(byUse([igpu, card])[0]).toBe(card);
+  expect(byUse([uhd, arc])[0]).toBe(arc);
+  expect(visionApart([igpu, card])).toEqual(["-mmdev", "Vulkan0"]);
+  expect(visionApart([card])).toEqual(["--no-mmproj-offload"]);
+  expect(visionApart([])).toEqual(["--no-mmproj-offload"]);
 });
 
 test("a build's repository: the remote that has its commit, llama.cpp's own first, none for a commit of one's own", async () => {

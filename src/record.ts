@@ -34,8 +34,9 @@ export interface SharedRun {
   model: SharedFile & { title: string; quant: string; arch: string };
   draft?: SharedFile;
   loras: SharedFile[];
-  /** Its vision model was loaded too, so it reads pictures (in `memory` unless it was put on another card). */
-  vision: boolean;
+  /** Its vision model was loaded too, so it reads pictures: with the model (in `memory`), or on another card of its own
+   * (not in `memory`): an integrated one often has the room the main one doesn't. */
+  vision: boolean | "other card";
   /** Tuning flags by name (FLAGS), "" for one that takes no value. */
   flags: Record<string, string>;
   /** Backend switches (ENV). */
@@ -160,7 +161,9 @@ export function checkRecord(input: unknown): SharedRun {
     file(object(l, `loras ${i + 1}`, FILE), `loras ${i + 1}`),
   );
 
-  if (typeof top.vision !== "boolean") throw new Error("vision: true or false");
+  const { vision } = top;
+  if (typeof vision !== "boolean" && vision !== "other card")
+    throw new Error('vision: true, false or "other card"');
 
   const flags: Record<string, string> = {};
   for (const [name, value] of Object.entries(object(top.flags, "flags"))) {
@@ -211,7 +214,7 @@ export function checkRecord(input: unknown): SharedRun {
     },
     ...(top.draft === undefined ? {} : { draft: file(object(top.draft, "draft", FILE), "draft") }),
     loras,
-    vision: top.vision,
+    vision,
     flags,
     env,
     leftOut,
