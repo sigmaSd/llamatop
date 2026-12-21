@@ -96,6 +96,13 @@ const SHOTS: Shot[] = [
     block: "center",
   },
   {
+    name: "skill-dark",
+    view: { kind: "settings" },
+    theme: "dark",
+    scrollTo: '[data-f="skill"]',
+    block: "center",
+  },
+  {
     name: "log-dark",
     view: { kind: "run", run: "qwen3.5-9b" },
     theme: "dark",
