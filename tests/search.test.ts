@@ -6,6 +6,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, write
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
 import { Core } from "../src/core.ts";
+import type { Binary } from "../src/binaries.ts";
 import { changed, versus } from "../src/search.ts";
 import * as skill from "../src/skill.ts";
 
@@ -44,8 +45,10 @@ async function setup(name: string) {
 
 test("a change: options about speed and memory only, with values they take", async () => {
   const { core, run } = await setup("search-change");
+  // not core.binaries: Windows can't start the stand-in to find out it's a build
+  const builds = [{ path: FAKE_SERVER, ok: true }] as Binary[];
   try {
-    const change = (c: Record<string, unknown>) => changed(run, c, core.binaries).options;
+    const change = (c: Record<string, unknown>) => changed(run, c, builds).options;
     expect(change({ ubatch: 1024 })).toEqual({ ...run.options, ubatch: 1024 });
     expect(change({ ctx: null })).toEqual({ parallel: 1 });
     expect(run.options.ctx).toBe(8192); // the run itself isn't touched
@@ -59,7 +62,7 @@ test("a change: options about speed and memory only, with values they take", asy
     // typed in the run's extra arguments, which win: the try would change nothing
     const typed = { ...run, extraArgs: "--spec-type ngram-simple" };
     expect(() => changed(typed, { mtp: "off" })).toThrow("passes --spec-type itself");
-    expect(changed(run, { build: FAKE_SERVER }, core.binaries).binary).toBe(FAKE_SERVER);
+    expect(changed(run, { build: FAKE_SERVER }, builds).binary).toBe(FAKE_SERVER);
   } finally {
     await core.stop();
   }

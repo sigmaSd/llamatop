@@ -16,6 +16,7 @@ export const HOME = join(TMP, "home");
 rmSync(HOME, { recursive: true, force: true });
 mkdirSync(HOME, { recursive: true });
 process.env.HOME = HOME;
+process.env.USERPROFILE = HOME; // where Windows looks (os.homedir())
 
 /** The stand-in llama-server (tests/fake-llama-server.mjs), runnable. */
 export const FAKE_SERVER = fileURLToPath(new URL("./fake-llama-server.mjs", import.meta.url));
