@@ -857,6 +857,11 @@ details > summary {
   box-shadow: inset 0 -2px 0 var(--accent);
 }
 
+/* a link in a sentence */
+p a {
+  color: var(--accent);
+}
+
 /* the speed test (main.ts benchView) and what sharing it sends */
 table.bench {
   width: 100%;

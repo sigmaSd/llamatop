@@ -6,6 +6,9 @@ starts each in a *run* of its own (the model, the llama.cpp build, its flags), a
 **[Download](https://sigmasd.github.io/llamatop/)** · Linux (AppImage, .deb, .rpm) · Windows and macOS builds
 are made too, but **untested**: [tell us how they do](https://github.com/sigmaSd/llamatop/issues).
 
+**[What runs well on your card?](https://sigmasd.github.io/llamatop-runs/)** · Search the runs people measured and
+shared with llamatop.
+
 ![A running model in llamatop: its speed, and where llama.cpp would put it in the graphics card's memory](docs/screenshots/run-dark.png)
 
 *A running model, its speed, and where llama.cpp would put it on the card (sample data).*

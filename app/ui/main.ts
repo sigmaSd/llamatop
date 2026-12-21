@@ -418,6 +418,13 @@ function homeView() {
       { style: "margin-top: 14px" },
       h("button", { class: "go", onclick: () => go({ kind: "new" }) }, icon("plus"), "New run"),
     ),
+    h(
+      "p",
+      { class: "sub", style: "margin-top: 14px" },
+      "What runs well on your card? See ",
+      h("a", { href: SITE, target: "_blank" }, "what others measured"),
+      ".",
+    ),
     // first start: llama.cpp on its way, or why it isn't
     s.llamacpp.job || (s.llamacpp.error && !s.binaries.some((b) => b.ok))
       ? h("div", { class: "card", style: "margin-top: 24px; text-align: left" }, ...llamaCppStatus())
@@ -1033,6 +1040,13 @@ function benchView(run: RunView): Kid[] {
           ),
         ),
     b && !now && sharing.has(run.id) ? shareView(run, b) : null,
+    h(
+      "p",
+      { class: "sub", style: "margin-top: 8px" },
+      "Compare with ",
+      h("a", { "data-f": "others", href: SITE, target: "_blank" }, "what others measured"),
+      " on their cards.",
+    ),
   ];
 }
 
