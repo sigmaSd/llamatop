@@ -6,11 +6,21 @@ minimumReleaseAge: 4320
 allowBuilds:
   # speech to text's FFI library (transcribe-cpp): its native part comes as a prebuilt per-platform package
   koffi: false
-  electron-winstaller: false # Windows Squirrel installers: not used (NSIS)
 
 # Vite+ bundles Vite and Vitest: packages asking for them get those same copies (vp toolchain lists them)
 overrides:
   vite@*: "catalog:"
+  # electron-builder 26.18.0's own dependencies, at the versions that fix their advisories (2026-12-21: 1 critical, 24
+  # high; none of it in the app, all of it run while a package is built). Drop each when electron-builder asks for a
+  # fixed one itself (`vp pm audit` without it stays clean).
+  cross-spawn@7: ^7.1.1
+  tar@7: ^8.0.2
+  semver@7: ^7.8.6
+  minimatch@9: ^11.0.8
+  minimatch@10: ^11.0.8
+  "@electron/asar@3": ^4.3.4 # 3 needs glob 7, which has no fixed version
+  # Squirrel, a Windows installer llamatop doesn't make (NSIS): not installed, it needs glob 7 too
+  electron-winstaller: "-"
 catalog:
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
   vite-plus: 1.8.0
@@ -50,13 +60,10 @@ updateConfig:
     - vitest
 
 # Known and checked, muted so that anything new stands out (exact versions: a newer one would warn again).
-# Deprecated, not dangerous here: old dependencies of Electron's own packaging tools (via electron-builder:
-# @electron/get, @electron/asar, electron-winstaller), which only run while `vp run dist` builds a package.
+# Deprecated, not dangerous here: an old dependency of Electron's own packaging tools (via electron-builder:
+# @electron/get), which only runs while `vp run dist` builds a package.
 allowedDeprecatedVersions:
   boolean: 3.2.0
-  glob: 7.2.3
-  inflight: 1.0.6
-  rimraf: 2.6.3
 auditConfig:
   ignoreGhsas:
     # sprintf-js (moderate, no fixed version): reached only through electron-builder's Electron downloader
