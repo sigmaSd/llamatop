@@ -8,15 +8,17 @@
 //   models.json     the model files' headers read so far (so a launch doesn't read them again)
 //   speeds.json     each run's speed over its starts with the same settings (so it's known while stopped)
 //   pids.json       the llama-servers running, to stop them after a crash (src/processes.ts)
+//   bench.json      each run's last measuring (src/bench.ts), as it would be shared
 //   awake.json      the graphics cards kept awake, to put them back after a crash (src/awake.ts)
 //   llama.cpp/      the llama.cpp build llamatop downloaded, if it did (src/llamacpp.ts)
 // And, as runs change, llamatop's own provider in pi's and opencode's configs (syncClients).
 
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { homedir, totalmem } from "node:os";
+import { arch, cpus, homedir, release, totalmem, version } from "node:os";
 import { dirname, join } from "node:path";
 import { Awake } from "./awake.ts";
+import { CONTEXT, measure, type Results, type Step, TEST, thinkingOff } from "./bench.ts";
 import * as llamacpp from "./llamacpp.ts";
 import { type Binary, Binaries, onPath, resolveBinary } from "./binaries.ts";
 import {
@@ -34,7 +36,16 @@ import { findTailnet, type Tailnet, tailnetAddresses } from "./tailnet.ts";
 import { SpeechToText } from "./speech.ts";
 import { Ffmpeg } from "./ffmpeg.ts";
 import { commonFolders, memoryEstimate, type ModelFile, ModelFinder } from "./models.ts";
-import { launchKey, noTotals, Processes, rate, type Running, type Totals } from "./processes.ts";
+import {
+  isHostBuffer,
+  launchKey,
+  noTotals,
+  type Placement,
+  Processes,
+  rate,
+  type Running,
+  type Totals,
+} from "./processes.ts";
 import {
   cacheRamDefault,
   type Can,
@@ -50,6 +61,21 @@ import {
   splitArgs,
   runArgs,
 } from "./runs.ts";
+
+import { checkRecord, isRepo, type SharedFile, type SharedRun } from "./record.ts";
+import {
+  backendOf,
+  buildOf,
+  buildRepo,
+  fetchShared,
+  fingerprint,
+  LLAMA_CPP,
+  sendUrl,
+  sharedFile,
+  sharedId,
+  sortArgs,
+  toRun,
+} from "./share.ts";
 
 /** A mistake the user can fix (shown as is, answered with 400). */
 export class UserError extends Error {}
@@ -154,6 +180,56 @@ interface Speed {
   at: number;
 }
 
+/** A run's last measuring (bench.json), and the settings it was `launched` with then. */
+interface Bench {
+  launched: string;
+  at: number;
+  results: Results;
+  memory: SharedRun["memory"];
+  /** What sharing it would send; null when it can't be (`why`). */
+  record: SharedRun | null;
+  why: string;
+}
+
+/** The cards a server's model is on. */
+const cardsUsed = (p: Placement) => Object.keys(p.model).filter((name) => !isHostBuffer(name));
+
+/** What a server holds, in MiB, on the cards its model is on and in the computer's memory. The vision model is on the
+ * first of them unless the run says otherwise. */
+function memoryOf(p: Placement, args: string[]): SharedRun["memory"] {
+  const used = cardsUsed(p);
+  const elsewhere = ["-mmdev", "--mmproj-device", "--no-mmproj-offload"].some((a) => args.includes(a));
+  let card = used.length && !elsewhere ? p.vision : 0;
+  let host = 0;
+  for (const part of [p.model, p.context, p.compute, p.cache])
+    for (const [where, mib] of Object.entries(part)) {
+      if (isHostBuffer(where)) host += mib;
+      else if (used.includes(where)) card += mib;
+    }
+  return { card: Math.round(card), host: Math.round(host) };
+}
+
+/** Text from this computer (a model's title, the processor's name) as a record takes it: one plain line. */
+const plain = (text: string, most: number) =>
+  text
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f<>`]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, most);
+
+/** The system, without what tells this computer from others: "Linux 7.3 x64", "Windows 11 Pro x64". */
+const system = () => {
+  const short = release().split(".").slice(0, 2).join(".");
+  const name =
+    process.platform === "win32"
+      ? version()
+      : process.platform === "darwin"
+        ? `macOS (Darwin ${short})`
+        : `Linux ${short}`;
+  return plain(`${name} ${arch()}`, 60);
+};
+
 const add = (a: Totals, b: Totals): Totals => ({
   written: { tokens: a.written.tokens + b.written.tokens, seconds: a.written.seconds + b.written.seconds },
   read: { tokens: a.read.tokens + b.read.tokens, seconds: a.read.seconds + b.read.seconds },
@@ -194,6 +270,12 @@ export class Core {
   /** What each running server's totals add to: the saved ones when it started with the same settings. */
   readonly #speedBase = new Map<string, { startedAt: number; totals: Totals }>();
 
+  /** The measuring under way (src/bench.ts): of which run, and how far it is. */
+  bench: (Step & { runId: string; startedAt: number }) | null = null;
+  #benchStop: AbortController | null = null;
+  /** By run id (bench.json). */
+  #benches: Record<string, Bench>;
+
   readonly speech: SpeechToText;
   /** ffmpeg, which speech to text needs: where it is, or how to install it (src/ffmpeg.ts). */
   readonly ffmpeg = new Ffmpeg();
@@ -213,6 +295,7 @@ export class Core {
     this.runs = readJson<Run[]>(join(dir, "runs.json"), []);
     this.#finder.load(readJson(join(dir, "models.json"), []));
     this.#speeds = readJson(join(dir, "speeds.json"), {});
+    this.#benches = readJson(join(dir, "bench.json"), {});
     this.#llamaDir = join(dir, "llama.cpp");
     this.awake = new Awake(join(dir, "awake.json"));
     this.processes = new Processes(join(dir, "pids.json"), () => {
@@ -339,7 +422,7 @@ export class Core {
   /** Stops the runs started on request that have been ready and unused for Settings' unloadAfter minutes. */
   async unloadIdle(now = Date.now()) {
     const after = this.settings.unloadAfter * 60_000;
-    if (!after) return;
+    if (!after || this.bench) return;
     for (const p of this.processes.live()) {
       const run = this.runs.find((r) => r.id === p.runId);
       if (p.phase !== "ready" || !run?.onDemand) continue; // one started for good stays
@@ -353,6 +436,7 @@ export class Core {
 
   async stop() {
     this.#getting?.abort();
+    this.#benchStop?.abort();
     await this.processes.stopAll();
     this.#cardsWanted = false;
     this.awake.hold(false);
@@ -548,6 +632,9 @@ export class Core {
   async ensure(name: string): Promise<Running> {
     const run = this.runs.find((r) => r.name === name);
     if (!run) throw new GatewayError(404, `llamatop has no run named "${name}"`);
+    // another request beside the test would slow both, and the figures would be wrong
+    if (this.bench)
+      throw new GatewayError(503, "llamatop is measuring a run's speed: try again in a few minutes");
     const live = this.processes.get(run.id);
     if (live?.phase === "ready") return live;
     if (live?.phase !== "loading" && !run.onDemand) {
@@ -697,6 +784,10 @@ export class Core {
       delete this.#speeds[id];
       this.#saveSpeeds();
     }
+    if (this.#benches[id]) {
+      delete this.#benches[id];
+      this.#saveBenches();
+    }
   }
 
   /**
@@ -705,6 +796,8 @@ export class Core {
    */
   async startRun(id: string): Promise<Running> {
     const run = this.run(id);
+    if (this.bench && this.bench.runId !== id)
+      throw new UserError("A run is being measured: wait until it's done, or cancel it");
     const others = this.processes.live().filter((p) => p.runId !== id);
     const toStop =
       this.settings.oneRun || run.exclusive
@@ -865,7 +958,236 @@ export class Core {
   }
 
   async stopRun(id: string) {
+    if (this.bench?.runId === id) this.cancelBench();
     await this.processes.stop(this.run(id).id);
+  }
+
+  // ------------------------------------------------------------------ measuring a run, sharing it, using a shared one
+
+  #saveBenches() {
+    try {
+      writeJson(join(this.dir, "bench.json"), this.#benches);
+    } catch {
+      /* the figures stay in the window until llamatop closes: not worth failing for */
+    }
+  }
+
+  /**
+   * Measure a run (src/bench.ts), alone on the computer: the runs that are up are stopped, it's started afresh with the
+   * settings it has now, and at the end what was up before is up again. Resolves when done; the window follows
+   * `bench`. A failure leaves the last figures as they were.
+   */
+  async benchRun(id: string): Promise<void> {
+    const run = structuredClone(this.run(id));
+    if (this.bench) throw new UserError("A run is already being measured");
+    const model = this.model(run.model);
+    if (!model) throw new UserError("Its model is missing");
+    const context = Number(run.options.ctx) || model.contextLength;
+    const slots = Number(run.options.parallel) || 1;
+    if (context && context / slots < CONTEXT)
+      throw new UserError(
+        `The test needs ${CONTEXT} tokens of context${slots > 1 ? " for each slot" : ""}: this run has ${Math.floor(context / slots)}`,
+      );
+    const live = this.processes.live();
+    const busy = live.find((p) => this.#inFlight.get(p.name) || p.speed.busy);
+    if (busy) throw new UserError(`${busy.name} is answering: try again when it's done`);
+
+    const stop = new AbortController();
+    this.#benchStop = stop;
+    const startedAt = Date.now();
+    const step = (s: Step) => {
+      this.bench = { ...s, runId: id, startedAt };
+      this.changed();
+    };
+    step({ step: 0, steps: 5, what: "Loading the model" });
+    try {
+      await Promise.all(live.map((p) => this.processes.stop(p.runId)));
+      stop.signal.throwIfAborted();
+      const p = await this.startRun(id);
+      stop.signal.throwIfAborted();
+      const results = await measure(p, { template: thinkingOff(model), signal: stop.signal, onStep: step });
+      const memory = memoryOf(p.placement, runArgs(run, this.can(run)));
+      let record: SharedRun | null = null;
+      let why = "";
+      try {
+        record = checkRecord(await this.#record(run, model, p, results, memory));
+      } catch (e) {
+        why = (e as Error).message;
+      }
+      this.#benches[id] = { launched: p.launched, at: Date.now(), results, memory, record, why };
+      this.#saveBenches();
+    } catch (e) {
+      if (stop.signal.aborted) throw new UserError("Measuring cancelled");
+      throw e instanceof UserError ? e : new UserError(`Could not measure it: ${(e as Error).message}`);
+    } finally {
+      this.bench = null;
+      this.#benchStop = null;
+      this.#lastUsed.set(run.name, Date.now()); // the idle timer starts from here
+      if (!live.some((p) => p.runId === id)) await this.processes.stop(id);
+      for (const p of live) {
+        if (p.runId === id || !this.runs.some((r) => r.id === p.runId)) continue;
+        void this.startRun(p.runId).catch(() => {}); // its page says what went wrong
+      }
+      this.changed();
+    }
+  }
+
+  /** Why the last measuring stopped short, and of which run ("": it didn't). */
+  benchError = { runId: "", error: "" };
+
+  /** benchRun for the window, which doesn't wait for it: what it can't start with is thrown, what fails later kept. */
+  async beginBench(id: string) {
+    if (this.bench) throw new UserError("A run is already being measured");
+    this.benchError = { runId: "", error: "" };
+    const work = this.benchRun(id);
+    if (!this.bench) return work;
+    work.catch((e: Error) => {
+      this.benchError = { runId: id, error: e.message };
+      this.changed();
+    });
+  }
+
+  cancelBench() {
+    this.#benchStop?.abort();
+  }
+
+  /** What sharing a measured run sends: nothing of the user's but the run itself (src/record.ts). */
+  async #record(
+    run: Run,
+    model: ModelFile,
+    p: Running,
+    results: Results,
+    memory: SharedRun["memory"],
+  ): Promise<SharedRun> {
+    const binary = this.binaryFor(run);
+    const sorted = sortArgs(runArgs(run, this.can(run)), run.env);
+    const known = await this.#answer(() => this.#builds.cards(binary, () => {}));
+    const used = cardsUsed(p.placement);
+    const cards = (known ?? []).filter((c) => used.includes(c.name));
+    const build =
+      this.binaries.find((b) => b.path === binary) ?? (await this.#answer(() => this.#build(run)));
+    const about = buildOf(build?.version ?? "");
+    // the one llamatop downloaded is llama.cpp's own release
+    const own = binary === llamacpp.installed(this.#llamaDir)?.server;
+    const repo = own ? LLAMA_CPP : await buildRepo(binary, about.commit);
+    return {
+      v: 1,
+      test: TEST,
+      app: this.appVersion,
+      at: new Date().toISOString().slice(0, 10),
+      model: {
+        ...(await sharedFile(model.path, model.size)),
+        title: plain(model.title, 120),
+        quant: plain(model.quant, 40),
+        arch: plain(model.arch, 60),
+      },
+      ...(sorted.draft ? { draft: await sharedFile(sorted.draft, this.model(sorted.draft)?.size) } : {}),
+      loras: await Promise.all(sorted.loras.map((l) => sharedFile(l))),
+      vision: !!run.mmproj,
+      flags: sorted.flags,
+      env: sorted.env,
+      leftOut: sorted.leftOut,
+      context: Number(run.options.ctx) || model.contextLength || CONTEXT,
+      build: {
+        ...about,
+        backend: plain(backendOf(used[0] ?? ""), 30),
+        ...(repo ? { repo } : {}),
+      },
+      computer: {
+        cards: cards.map((c) => ({ name: plain(c.label, 120), mib: c.mib })),
+        cpu: plain(cpus()[0]?.model ?? "", 120),
+        ramGB: Math.max(1, Math.round(totalmem() / 2 ** 30)),
+        os: system(),
+      },
+      memory,
+      results,
+    };
+  }
+
+  /** What a build says of itself, waited for (src/binaries.ts answers undefined while it asks). */
+  async #answer<T>(ask: () => T | undefined): Promise<T | undefined> {
+    for (let i = 0; i < 300; i++) {
+      const v = ask();
+      if (v !== undefined) return v;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return undefined;
+  }
+
+  /**
+   * The GitHub page that sends a run's last measuring, filled in, and the record itself to paste when it's too long for
+   * an address (`full` false). Nothing is sent from here: the user does, there. `repo`: where others can get the model.
+   */
+  shareRun(id: string, repo = ""): { url: string; full: boolean; json: string } {
+    const bench = this.#benches[this.run(id).id];
+    if (!bench) throw new UserError("Measure it first");
+    if (!bench.record) throw new UserError(`It can't be shared: ${bench.why}`);
+    const from = repo
+      .trim()
+      .replace(/^https:\/\/huggingface\.co\//, "")
+      .replace(/\/$/, "");
+    if (from && !isRepo(from)) throw new UserError("Where the model is from: owner/name, as on Hugging Face");
+    const { repo: _, ...model } = bench.record.model;
+    bench.record = { ...bench.record, model: { ...model, ...(from ? { repo: from } : {}) } };
+    this.#saveBenches();
+    const record = checkRecord(bench.record);
+    return { ...sendUrl(record), json: JSON.stringify(record, null, 2) };
+  }
+
+  /** The file here that a shared run names: the same one, else one of the same name (`other`). */
+  async #findShared(f: SharedFile): Promise<{ path: string; other: boolean } | null> {
+    for (const m of this.models) {
+      if (m.size === f.size && (await fingerprint(m.path).catch(() => "")) === f.hash)
+        return { path: m.path, other: false };
+    }
+    const named = this.models.find((m) => m.file === f.file);
+    return named ? { path: named.path, other: true } : null;
+  }
+
+  /** A new run with a shared run's settings, for a link to it; `notes`: what isn't the same here. */
+  async useShared(link: string, fetched = fetchShared): Promise<{ id: string; notes: string[] }> {
+    const id = sharedId(link);
+    if (!id) throw new UserError("Paste a run's link from the shared runs' site");
+    let shared: SharedRun;
+    try {
+      shared = await fetched(id);
+    } catch (e) {
+      throw new UserError(`Could not read that run: ${(e as Error).message}`);
+    }
+    const notes: string[] = [];
+    const missing: string[] = [];
+    const find = async (f: SharedFile | undefined) => {
+      if (!f) return "";
+      const found = await this.#findShared(f);
+      if (!found) missing.push(`${f.file}${f.repo ? ` (huggingface.co/${f.repo})` : ""}`);
+      else if (found.other) notes.push(`Your ${f.file} is another version of the file.`);
+      return found?.path ?? "";
+    };
+    const path = await find(shared.model);
+    const draft = await find(shared.draft);
+    const loras: string[] = [];
+    for (const l of shared.loras) loras.push(await find(l));
+    if (missing.length)
+      throw new UserError(
+        `You don't have ${missing.join(", nor ")}. Put it in a model folder, look for models again, then retry`,
+      );
+
+    const cards =
+      (await this.#answer(() => this.#builds.cards(this.binaryFor({ binary: "" } as Run), () => {}))) ?? [];
+    const need = Math.max(0, ...shared.computer.cards.map((c) => c.mib));
+    // a 16 GB card says 16368 or 16384 MiB
+    const smaller = Math.max(0, ...cards.map((c) => c.mib)) < need * 0.97;
+    if (smaller) notes.push("Your card is smaller than theirs: llama.cpp decides what goes on it.");
+    if (shared.build.repo && shared.build.repo !== LLAMA_CPP)
+      notes.push(`It was measured with a build of ${shared.build.repo}: yours may lack some of its flags.`);
+    if (shared.leftOut.length) notes.push(`Not shared, so not set: ${shared.leftOut.join(", ")}.`);
+
+    const run = this.createRun(path);
+    Object.assign(run, toRun(shared, { draft, loras }, smaller));
+    if (!shared.vision) run.mmproj = "";
+    else if (!run.mmproj) notes.push("It read pictures: you don't have this model's vision file (mmproj).");
+    this.#saveRuns();
+    return { id: run.id, notes };
   }
 
   log(id: string, since: number) {
@@ -1096,11 +1418,14 @@ export class Core {
         error: this.llamaError,
       },
       models: this.models,
+      bench: this.bench,
+      benchError: this.benchError,
       runs: this.runs.map((run) => {
         const p = this.processes.get(run.id);
         const m = this.model(run.model);
         const known = this.#speeds[run.id];
         const cacheRam = this.cacheRam(run);
+        const bench = this.#benches[run.id];
         return {
           ...run,
           missing: !m,
@@ -1132,6 +1457,18 @@ export class Core {
                     known.launched !== launchKey(this.binaryFor(run), runArgs(run, this.can(run)), run.env),
                 }
               : null,
+          // its last measuring, and whether it was with other settings than it has now
+          bench: bench
+            ? {
+                at: bench.at,
+                results: bench.results,
+                memory: bench.memory,
+                record: bench.record,
+                why: bench.why,
+                changed:
+                  bench.launched !== launchKey(this.binaryFor(run), runArgs(run, this.can(run)), run.env),
+              }
+            : null,
           status: p
             ? {
                 phase: p.phase,

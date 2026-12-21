@@ -19,6 +19,7 @@ import {
   splitArgs,
 } from "../../src/runs.ts";
 import { isHostBuffer } from "../../src/processes.ts";
+import { SITE } from "../../src/record.ts";
 import { encode } from "uqr";
 
 type State = ReturnType<Core["state"]>;
@@ -66,6 +67,8 @@ const ICONS: Record<string, string> = {
   refresh: '<path d="M20 11a8 8 0 0 0-14.7-4.4M4 4v4h4M4 13a8 8 0 0 0 14.7 4.4M20 20v-4h-4"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
+  gauge: '<path d="M4.5 18a9 9 0 1 1 15 0M12 13l4-4"/>',
+  share: '<path d="M12 15V4M8 8l4-4 4 4M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
 };
 function icon(name: string) {
@@ -516,6 +519,7 @@ function newView() {
       { class: "sub", style: "margin: 4px 0 14px" },
       "Pick the model it starts. Everything else can be changed after.",
     ),
+    models.length ? fromShared() : null,
     models.length
       ? h(
           "div",
@@ -541,6 +545,42 @@ function newView() {
       : h("p", { class: "note" }, "No models found. Add the folder they are in, in Settings."),
   );
 }
+
+/** A run like one someone shared (github.com/sigmaSd/llamatop-runs): its link pasted. */
+function fromShared() {
+  const field = h("input", {
+    type: "text",
+    "data-f": "shared",
+    placeholder: `${SITE}#run=…`,
+    onkeydown: (e: KeyboardEvent) => e.key === "Enter" && use(),
+  });
+  const use = () => {
+    const link = field.value.trim();
+    if (!link) return field.focus();
+    void act(async () => {
+      const { id, notes } = await post<{ id: string; notes: string[] }>("run-from-shared", { link });
+      sharedNotes.set(id, notes);
+      field.value = "";
+      await refresh(true);
+      go({ kind: "run", id });
+    });
+  };
+  return h(
+    "div",
+    { class: "card", style: "margin-bottom: 12px" },
+    h("h3", { style: "margin-top: 0" }, "From a shared run"),
+    h(
+      "p",
+      { class: "sub", style: "margin: 4px 0 10px" },
+      "Settings people measured on their cards are on ",
+      h("a", { href: SITE, target: "_blank" }, "the shared runs' site"),
+      ". Paste a run's link to use its settings with your copy of the model.",
+    ),
+    h("div", { class: "row" }, field, h("button", { onclick: use }, "Use it")),
+  );
+}
+/** What isn't the same here as where a shared run was measured, by the run made from it: until the window closes. */
+const sharedNotes = new Map<string, string[]>();
 
 async function newRun(model: string) {
   try {
@@ -901,6 +941,148 @@ function optionField(run: RunView, o: Option) {
     h("span", null, o.label),
     input,
     help.length ? h("small", null, help.join(". ")) : null,
+  );
+}
+
+/** Runs whose "Share" panel is open. */
+const sharing = new Set<string>();
+
+/** A run's speed in llamatop's test (src/bench.ts), and sharing it. */
+function benchView(run: RunView): Kid[] {
+  const s = state!;
+  const now = s.bench?.runId === run.id ? s.bench : null;
+  const b = run.bench;
+  const failed = s.benchError.runId === run.id ? s.benchError.error : "";
+  const start = () => act(() => post("run-bench", { id: run.id }));
+  const row = (what: string, r: { tokens: number; tps: number; kept?: number | null }, title: string) =>
+    h(
+      "tr",
+      { title },
+      h("td", null, what),
+      h("td", { class: "num" }, `${r.tps} tok/s`),
+      h("td", { class: "sub" }, r.kept != null ? `${r.kept}% of guesses kept` : `${tokens(r.tokens)} tokens`),
+    );
+  return [
+    h("h2", null, "Speed test"),
+    now
+      ? h(
+          "div",
+          { class: "card" },
+          h(
+            "div",
+            { class: "row" },
+            h("span", { class: "grow" }, `${now.what}… (${Math.min(now.step, now.steps)} of ${now.steps})`),
+            h("button", { class: "small", onclick: () => act(() => post("bench-cancel")) }, "Cancel"),
+          ),
+          h("progress", { value: now.step, max: now.steps, class: "bench" }),
+          h("p", { class: "sub" }, "Requests from pi, opencode and your devices are refused meanwhile."),
+        )
+      : null,
+    failed && !now ? h("p", { class: "note warn", style: "margin-bottom: 8px" }, failed) : null,
+    b && !now
+      ? h(
+          "table",
+          { class: "bench" },
+          h(
+            "tbody",
+            null,
+            row("Reading a prompt", b.results.read, "A 5 000-token prompt of code"),
+            row("Writing an answer", b.results.write, "An explanation of that code, up to 512 tokens"),
+            row("Rewriting a file", b.results.edit, "A 77-line file written back with a small change"),
+          ),
+        )
+      : null,
+    now
+      ? null
+      : h(
+          "div",
+          { class: "row", style: "margin-top: 8px" },
+          h(
+            "button",
+            {
+              "data-f": "bench",
+              disabled: run.missing || !!s.bench,
+              title:
+                "Runs a fixed test on this run alone, a few minutes: other runs are stopped, and started again after",
+              onclick: start,
+            },
+            icon("gauge"),
+            b ? "Measure again" : "Measure",
+          ),
+          b
+            ? h(
+                "button",
+                {
+                  "data-f": "share",
+                  "aria-expanded": String(sharing.has(run.id)),
+                  onclick: () => {
+                    if (!sharing.delete(run.id)) sharing.add(run.id);
+                    renderMain();
+                  },
+                },
+                icon("share"),
+                "Share…",
+              )
+            : null,
+          h(
+            "span",
+            { class: "sub grow" },
+            b
+              ? `${new Date(b.at).toLocaleDateString()}${b.changed ? ", with its settings before they changed" : ""}`
+              : "The same test for every run, a few minutes: compare settings, or share the result.",
+          ),
+        ),
+    b && !now && sharing.has(run.id) ? shareView(run, b) : null,
+  ];
+}
+
+/** Exactly what sharing sends, then the way to GitHub: llamatop sends nothing itself. */
+function shareView(run: RunView, b: NonNullable<RunView["bench"]>) {
+  const r = b.record;
+  if (!r) return h("p", { class: "note warn", style: "margin-top: 8px" }, `It can't be shared: ${b.why}`);
+  const from = h("input", {
+    type: "text",
+    "data-f": "share-repo",
+    value: r.model.repo ?? "",
+    placeholder: "owner/name on Hugging Face (optional)",
+  });
+  const send = () =>
+    act(async () => {
+      const out = await post<{ url: string; full: boolean; json: string }>("run-share", {
+        id: run.id,
+        repo: from.value,
+      });
+      if (!out.full) await navigator.clipboard.writeText(out.json);
+      window.open(out.url);
+      toast(out.full ? "Check it on GitHub, then Create" : "Copied: paste it in the form on GitHub");
+    });
+  return h(
+    "div",
+    { class: "card", style: "margin-top: 8px" },
+    h(
+      "p",
+      null,
+      "This opens a form on GitHub with the text below, public under your GitHub name once you press Create there. Nothing is sent before.",
+    ),
+    h(
+      "label",
+      { class: "field", style: "margin: 10px 0" },
+      h("span", null, "Where others can get the model"),
+      from,
+    ),
+    r.leftOut.length
+      ? h(
+          "p",
+          { class: "note", style: "margin-bottom: 8px" },
+          `Not shared, only named (a path, or not a speed setting llamatop knows): ${r.leftOut.join(", ")}`,
+        )
+      : null,
+    h("pre", { class: "log share" }, JSON.stringify(r, null, 2)),
+    h(
+      "div",
+      { class: "row", style: "margin-top: 8px" },
+      h("button", { class: "go", onclick: send }, icon("share"), "Open the form on GitHub"),
+    ),
   );
 }
 
@@ -1358,6 +1540,7 @@ function runView(run: RunView) {
         ),
       ),
       liveView(run),
+      ...(sharedNotes.get(run.id) ?? []).map((n) => h("p", { class: "note", style: "margin-top: 8px" }, n)),
 
       section(
         run,
@@ -1588,6 +1771,8 @@ function runView(run: RunView) {
       { class: "runside" },
       h("h2", null, "Memory use"),
       memoryView(run),
+
+      ...benchView(run),
 
       h("h2", null, "Command"),
       h(

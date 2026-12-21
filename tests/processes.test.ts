@@ -88,3 +88,28 @@ sched_reserve:      ROCm0 compute buffer size =  2355.02 MiB`;
   readLogLine("load_tensors: loading model tensors, this can take a while...", info);
   expect(info.placement.cache).toEqual({});
 });
+
+test("log: a drafter (-md) adds to the model it guesses for, and buffers said again count once (Muse Glimmer, DFlash)", () => {
+  const info = fresh();
+  const log = `srv    load_model: loading model '/m/Muse.gguf'
+load_tensors: loading model tensors, this can take a while... (load_mode = none)
+load_tensors: offloaded 53/53 layers to GPU
+load_tensors:      Vulkan1 model buffer size = 12727.30 MiB
+llama_kv_cache:    Vulkan1 KV buffer size =   221.00 MiB
+sched_reserve:    Vulkan1 compute buffer size =   193.52 MiB
+common_speculative_init_result: loading draft model '/m/dflash.gguf'
+load_tensors: loading model tensors, this can take a while... (load_mode = none)
+load_tensors: offloaded 6/6 layers to GPU
+load_tensors:      Vulkan1 model buffer size =  1685.21 MiB
+llama_kv_cache:    Vulkan1 KV buffer size =    26.56 MiB
+sched_reserve:    Vulkan1 compute buffer size =   420.65 MiB
+load_hparams: model size:         1960.04 MiB
+sched_reserve:    Vulkan1 compute buffer size =   420.65 MiB
+sched_reserve:    Vulkan1 compute buffer size =   420.65 MiB`;
+  for (const line of log.split("\n")) readLogLine(`0.01.000.000 I ${line}`, info);
+  expect(info.placement.layers).toEqual({ on: 53, of: 53 });
+  expect(info.placement.model.Vulkan1).toBeCloseTo(12727.3 + 1685.21);
+  expect(info.placement.context.Vulkan1).toBeCloseTo(221 + 26.56);
+  expect(info.placement.compute.Vulkan1).toBeCloseTo(193.52 + 420.65);
+  expect(info.placement.vision).toBe(1960.04);
+});

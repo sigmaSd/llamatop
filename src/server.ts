@@ -59,6 +59,11 @@ function actions(core: Core): Record<string, (b: Record<string, unknown>) => unk
     "run-start": (b) => void core.startRun(str(b.id)).catch(() => {}),
     "run-stop": (b) => core.stopRun(str(b.id)),
     "run-fit": (b) => core.fit(str(b.id)),
+    // not waited for either: it takes minutes. An error is kept for the window (state().benchError)
+    "run-bench": (b) => core.beginBench(str(b.id)),
+    "bench-cancel": () => core.cancelBench(),
+    "run-share": (b) => core.shareRun(str(b.id), str(b.repo)),
+    "run-from-shared": (b) => core.useShared(str(b.link)),
     "client-remove-provider": (b) => core.removeProvider(client(b.client), str(b.id)),
     settings: (b) => core.setSettings(b),
     "cards-allow": () => core.allowCards(),

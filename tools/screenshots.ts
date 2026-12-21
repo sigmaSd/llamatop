@@ -19,6 +19,9 @@ interface Shot {
   theme: "light" | "dark";
   /** Runs started first (by name). */
   start?: string[];
+  /** The run measured first (its speed test), and its Share panel opened. */
+  measure?: boolean;
+  share?: boolean;
   /** Scroll the main column to the element matching this selector. */
   scrollTo?: string;
   /** Where the element goes: the top (default) or the middle. */
@@ -117,6 +120,22 @@ const SHOTS: Shot[] = [
     open: ["speed"],
   },
   {
+    name: "speed-dark",
+    view: { kind: "run", run: "qwen3.5-9b" },
+    theme: "dark",
+    measure: true,
+    scrollTo: '[data-f="bench"]',
+    block: "center",
+  },
+  {
+    name: "share-dark",
+    view: { kind: "run", run: "qwen3.5-9b" },
+    theme: "dark",
+    share: true,
+    scrollTo: ".log.share",
+    block: "center",
+  },
+  {
     name: "cards-pick-dark",
     view: { kind: "run", run: "qwen3.8-27b" },
     theme: "dark",
@@ -194,6 +213,13 @@ async function main() {
         );
         await sleep(2500); // loaded, its log written, a speed read from /metrics
       }
+      if (shot.measure)
+        await js(`(async () => {
+          const headers = { "content-type": "application/json", "x-llamatop": "1" };
+          await fetch("/api/run-bench", { method: "POST", headers, body: JSON.stringify({ id: ${JSON.stringify(id(shot.view.run ?? ""))} }) });
+          do await new Promise((r) => setTimeout(r, 500));
+          while ((await (await fetch("/api/state")).json()).bench);
+        })()`);
       win.setContentSize((shot.width ?? WIDTH) * ZOOM, HEIGHT * ZOOM);
       nativeTheme.themeSource = shot.theme; // the page's prefers-color-scheme
       const view = shot.view.run
@@ -206,6 +232,7 @@ async function main() {
       await js(`localStorage.setItem("opened", ${JSON.stringify(JSON.stringify(opened))})`);
       await win.loadURL(`${origin}/`);
       await sleep(2000); // the state read, the fit asked, transitions settled
+      if (shot.share) await js(`document.querySelector('[data-f="share"]')?.click()`);
       if (shot.scrollTo)
         await js(
           `document.querySelector(${JSON.stringify(shot.scrollTo)})?.scrollIntoView({ block: ${JSON.stringify(shot.block ?? "start")} })`,

@@ -91,6 +91,27 @@ createServer((req, res) => {
         "llamacpp:requests_processing 0\n",
     );
   }
+  // the speed test's requests (src/bench.ts): only llama.cpp's timings are read; made-up ones, by what's asked
+  if (req.url === "/v1/chat/completions") {
+    let body = "";
+    req.on("data", (b) => (body += b));
+    req.on("end", () => {
+      const most = JSON.parse(body).max_tokens;
+      const edit = most > 1000;
+      const [words, tps] = edit ? [1012, 71.6] : [Math.min(most, 512), 58.3];
+      const timings = {
+        prompt_n: edit ? 1240 : 5310,
+        prompt_ms: edit ? 1050 : 4490,
+        predicted_n: words,
+        predicted_ms: (words * 1000) / tps,
+        draft_n: words / 2,
+        draft_n_accepted: Math.round((words / 2) * (edit ? 0.94 : 0.71)),
+      };
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(`data: ${JSON.stringify({ choices: [], timings })}\n\ndata: [DONE]\n\n`);
+    });
+    return;
+  }
   res.writeHead(404);
   res.end("{}");
 }).listen(port, "127.0.0.1");

@@ -408,6 +408,10 @@ function lastError(lines: string[]): string {
   return "";
 }
 
+/** What a server's log says before what it's being read for: where the main model went when a drafter (-md, a second
+ * model) loads after it, to add to, and the compute buffers said so far. */
+const context = new WeakMap<object, { main: Placement | null; reserved: Set<string> }>();
+
 /**
  * What a line of llama-server's log says about the run, put into `info`: the last answer's speeds (its
  * print_timing lines when it ends: "prompt eval time = … tokens per second", "eval time = …", "draft acceptance =
@@ -415,12 +419,28 @@ function lastError(lines: string[]): string {
  * True when something changed.
  */
 export function readLogLine(line: string, info: Pick<Running, "last" | "warnings" | "placement">): boolean {
+  let known = context.get(info);
+  if (!known) context.set(info, (known = { main: null, reserved: new Set() }));
+  // a drafter's load comes after the model's, and adds to it
+  if (/load_model: loading model '/.test(line)) known.main = null;
+  if (/: loading draft model '/.test(line)) known.main ??= structuredClone(info.placement);
   // where things went: a model load starts afresh (--fit's trial loads come before the real one)
   if (/load_tensors: loading model tensors/.test(line)) {
-    info.placement = { ...emptyPlacement(), vision: info.placement.vision };
+    known.reserved.clear();
+    info.placement = {
+      ...(known.main ? structuredClone(known.main) : emptyPlacement()),
+      vision: info.placement.vision,
+    };
     return true;
   }
+  // the scheduler says its buffers again each time it makes them anew (three times for a drafter): counted once
+  if (/sched_reserve: .* compute buffer size =/.test(line)) {
+    const what = line.slice(line.indexOf("sched_reserve:"));
+    if (known.reserved.has(what)) return false;
+    known.reserved.add(what);
+  }
   const layers = /offloaded (\d+)\/(\d+) layers to GPU/.exec(line);
+  if (layers && known.main) return false; // the drafter's own: the model's are what the window says
   if (layers) {
     info.placement.layers = { on: +layers[1], of: +layers[2] };
     return true;

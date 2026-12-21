@@ -68,6 +68,31 @@ createServer((req, res) => {
       env: process.env.FAKE_TAG ?? "",
       got: json.messages?.[0]?.content ?? "",
     };
+    // the speed test's requests (src/bench.ts): progress, words, then llama.cpp's timings in the last event
+    if (json.return_progress) {
+      const words = Math.min(json.max_tokens, 400);
+      const event = (o) => res.write(`data: ${JSON.stringify(o)}\n\n`);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      event({ prompt_progress: { total: 5000, processed: 2000 } });
+      setTimeout(
+        () => {
+          event({ choices: [{ delta: { content: "word" } }] });
+          event({
+            choices: [{ delta: {}, finish_reason: "stop" }],
+            timings: {
+              prompt_n: 5000,
+              prompt_ms: 10_000,
+              predicted_n: words,
+              predicted_ms: words * 25,
+              ...(args.includes("--spec-type") ? { draft_n: 200, draft_n_accepted: 120 } : {}),
+            },
+          });
+          res.end("data: [DONE]\n\n");
+        },
+        Number(process.env.FAKE_SLOW ?? 5),
+      );
+      return;
+    }
     if (json.stream) {
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.write(`data: ${JSON.stringify({ part: 1, ...answer })}\n\n`);
