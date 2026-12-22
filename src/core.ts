@@ -36,7 +36,7 @@ import { type Gateway, GatewayError, startGateway } from "./gateway.ts";
 import { findTailnet, type Tailnet, tailnetAddresses } from "./tailnet.ts";
 import { SpeechToText } from "./speech.ts";
 import { Ffmpeg } from "./ffmpeg.ts";
-import { commonFolders, memoryEstimate, type ModelFile, ModelFinder } from "./models.ts";
+import { commonFolders, DRAFT_ARCHS, memoryEstimate, type ModelFile, ModelFinder } from "./models.ts";
 import {
   isHostBuffer,
   launchKey,
@@ -318,7 +318,8 @@ export class Core {
     // a settings.json from before a client was added lacks its entry
     const paths: Partial<Settings["configPaths"]> = this.settings.configPaths;
     this.settings.configPaths = { pi: paths.pi ?? "", opencode: paths.opencode ?? "" };
-    this.runs = readJson<Run[]>(join(dir, "runs.json"), []);
+    // a run from before drafts were a field has none (one typed in its extra args stays there)
+    this.runs = readJson<Run[]>(join(dir, "runs.json"), []).map((r) => ({ ...r, draft: r.draft ?? "" }));
     this.#finder.load(readJson(join(dir, "models.json"), []));
     this.#speeds = readJson(join(dir, "speeds.json"), {});
     this.#benches = readJson(join(dir, "bench.json"), {});
@@ -718,6 +719,7 @@ export class Core {
       name: nameFor(m.file, this.#names()),
       model: m.path,
       mmproj: m.mmproj[0] ?? "",
+      draft: "",
       loras: [],
       binary: "",
       // set, not left empty: empty means the model's whole context (src/core.ts defaults)
@@ -764,6 +766,13 @@ export class Core {
       next.model = m.path;
     }
     if ("mmproj" in patch) next.mmproj = str(patch.mmproj);
+    if ("draft" in patch) {
+      const d = str(patch.draft);
+      const m = d ? this.model(d) : null;
+      if (d && (!m || (m.kind !== "draft" && m.kind !== "model")))
+        throw new UserError("Pick a draft model file");
+      next.draft = d;
+    }
     if ("loras" in patch) next.loras = Array.isArray(patch.loras) ? patch.loras.map(str).filter(Boolean) : [];
     if ("binary" in patch) next.binary = str(patch.binary);
     if ("options" in patch) next.options = cleanOptions((patch.options ?? {}) as Record<string, unknown>);
@@ -864,7 +873,7 @@ export class Core {
   /** The run guesses ahead (MTP), as src/runs.ts runArgs decides it: on, or auto when the model and build can. */
   guesses(run: Run): boolean {
     const o = String(run.options.mtp ?? "auto");
-    return o === "on" || (o === "auto" && this.can(run).mtp === true);
+    return o === "on" || (o === "auto" && !run.draft && this.can(run).mtp === true);
   }
 
   /** What the run's model and build can do that its flags don't say (src/runs.ts runArgs). */
@@ -874,6 +883,8 @@ export class Core {
         (this.model(run.model)?.mtp ?? 0) > 0 &&
         !this.#noMtp.has(run.model) &&
         this.#build(run)?.mtp === true,
+      // a draft file of an architecture llama.cpp knows as one (DFlash, EAGLE-3), or a small model of the same family
+      ...(run.draft ? { draft: DRAFT_ARCHS[this.model(run.draft)?.arch ?? ""] ?? "draft-simple" } : {}),
     };
   }
 
@@ -946,6 +957,7 @@ export class Core {
       run.mmproj ? (this.model(run.mmproj)?.size ?? 0) : 0,
       this.guesses(run),
       lazyMode(run),
+      run.draft ? (this.model(run.draft)?.size ?? 0) : 0,
     );
   }
 
@@ -1425,7 +1437,7 @@ export class Core {
     if (!shared.vision) run.mmproj = "";
     else if (!run.mmproj) notes.push("It read pictures: you don't have this model's vision file (mmproj).");
     else if (shared.vision === "other card") {
-      run.extraArgs = [run.extraArgs, ...visionApart(cards)].filter(Boolean).join(" ");
+      run.options = { ...run.options, mmprojDevice: visionApart(cards) };
       if (cards.length < 2)
         notes.push("It read pictures on a second card. You have one, so your processor reads them, slower.");
     }

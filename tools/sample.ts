@@ -65,6 +65,7 @@ export function stage(dir: string) {
     q27: join(mine, "Qwen3.8-27B-UD-IQ4_XS.gguf"),
     gemma: join(lms, "gemma-4-26B-A4B-it-Q4_K_M.gguf"),
     gemmaEyes: join(lms, "mmproj-model-f16.gguf"),
+    gemmaDraft: join(lms, "dflash-gemma-4-26B-A4B-it-Q4_K_M.gguf"),
     small: join(mine, "Qwen3.5-4B-Q4_K_M.gguf"),
     speech: join(mine, "cohere-transcribe-2.0-Q4_K_M.gguf"),
   };
@@ -90,6 +91,11 @@ export function stage(dir: string) {
     16_200_000_000,
   );
   model(files.gemmaEyes, projector("Gemma 4 vision"), 1_190_000_000);
+  model(
+    files.gemmaDraft,
+    { "general.architecture": "dflash", "general.name": "Gemma 4 26B A4B DFlash", "dflash.block_count": 5 },
+    1_020_000_000,
+  );
   model(
     files.speech,
     {
@@ -130,6 +136,7 @@ export function stage(dir: string) {
   const run = (over: Partial<Run> & Pick<Run, "name" | "model">): Run => ({
     id: randomUUID(),
     mmproj: "",
+    draft: "",
     loras: [],
     binary: "",
     options: { ctx: 32768 },
@@ -170,6 +177,8 @@ export function stage(dir: string) {
       name: "gemma-4-26b",
       model: files.gemma,
       mmproj: files.gemmaEyes,
+      draft: files.gemmaDraft,
+      options: { ctx: 32768, ngram: "ngram-mod", draftMax: 7 },
       caps: { tools: true, reasoning: false },
     }),
     run({ name: "qwen3.5-4b", model: files.small, options: { ctx: 16384 }, onDemand: false }),

@@ -100,7 +100,8 @@ in plain text. Use the commands whole, \`-K\` and its file included: it holds th
 | \`${ask}/save -d '{"run":"NAME","name":"NEW-NAME","options":{"ubatch":1024}}'\` | saves a copy of the run, with those options, as a new run |
 | \`${ask}/cancel -d ''\` | stops the tries under way |
 
-For a model with no run, give \`"model":"FILE.gguf"\` in place of \`"run"\`.
+For a model with no run, give \`"model":"FILE.gguf"\` in place of \`"run"\`. Both, \`"run"\` and \`"model"\`: that run's settings
+on another model file, to compare two quants of one model run the same way.
 
 ## How to find the best settings
 

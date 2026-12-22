@@ -68,6 +68,28 @@ test("a change: options about speed and memory only, with values they take", asy
   }
 });
 
+test("a run's settings on another model: another quant, run the same way", async () => {
+  const { core, run, ask } = await setup("search-other-model");
+  try {
+    core.updateRun(run.id, { options: { ...run.options, ubatch: 1024 }, extraArgs: "--spec-draft-n-max 4" });
+    const runs = JSON.stringify(core.runs);
+    const saved = await ask("save", { run: "a", model: "b.gguf", name: "b like a" });
+    expect(saved.text).toContain("Saved as a new run: b-like-a.");
+    const a = core.runs.find((r) => r.name === "a")!;
+    const b = core.runs.find((r) => r.name === "b-like-a")!;
+    expect(b.model).toBe(core.models.find((m) => m.file === "b.gguf")!.path);
+    expect(b.id).not.toBe(a.id);
+    expect(b.options).toEqual(a.options);
+    expect(b.extraArgs).toBe("--spec-draft-n-max 4");
+    expect(JSON.stringify(core.runs.filter((r) => r.id !== b.id))).toBe(runs); // run a stays as it was
+    expect((await ask("save", { run: "a", model: "z.gguf", name: "z" })).text).toContain(
+      'no model file "z.gguf"',
+    );
+  } finally {
+    await core.stop();
+  }
+});
+
 test("a difference under 5% is no difference", () => {
   expect(versus(104.9, 100)).toBe("same");
   expect(versus(98, 100)).toBe("same");

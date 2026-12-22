@@ -61,7 +61,7 @@ export const ENOUGH_ROUNDS = 3;
 
 /** The options an agent may set: what changes speed or memory. Not sampling, thinking or files: those change the answers. */
 const TUNABLE = (
-  "ctx ngl device fit fitTarget cacheK cacheV cpuMoe lazy moeCache swaFull loadMode " +
+  "ctx ngl device mmprojDevice fit fitTarget cacheK cacheV cpuMoe lazy moeCache swaFull loadMode " +
   "flashAttn mtp draftMax ngram draftSampling threads batch ubatch noOpOffload splitMode"
 ).split(" ");
 /** The context's precision goes no lower: below 8 bits the answers get worse, which the test doesn't see. */
@@ -200,6 +200,7 @@ async function status(core: Core, write: (line: string) => void) {
     write(`- ${r.name}${core.processes.get(r.id)?.phase === "ready" ? " (loaded now)" : ""}`);
     write(`  model: ${m.file}, ${modelLine(m)}`);
     if (r.loras.length) write(`  with the adapter ${r.loras.map((l) => basename(l)).join(", ")}`);
+    if (r.draft) write(`  guessed ahead by the draft model ${basename(r.draft)}, kept in every try`);
     write(`  options: ${JSON.stringify(r.options)}`);
     if (r.binary && r.binary !== own) write(`  build: ${r.binary}`);
     if (r.extraArgs) write(`  also passed, kept in every try: ${r.extraArgs}`);
@@ -280,20 +281,35 @@ async function shared(core: Core, query: URLSearchParams, write: (line: string) 
   if (!rows.length) write("- none");
 }
 
-/** The run a request is about: one by its name, or a model's file as llamatop would first run it. */
+/**
+ * The run a request is about: one by its name, a model's file as llamatop would first run it, or both: the run's
+ * settings (options, build, flags typed in, adapters) on another model, to compare two quants of a model as they're run.
+ */
 function baseOf(core: Core, b: Record<string, unknown>): Run {
+  let run: Run | undefined;
   if (typeof b.run === "string") {
-    const run = core.runs.find((r) => r.name === b.run);
+    run = core.runs.find((r) => r.name === b.run);
     if (!run)
       throw new Error(`no run named "${b.run}". They are: ${core.runs.map((r) => r.name).join(", ")}`);
-    return run;
   }
-  if (typeof b.model === "string") {
-    const m = core.models.find((x) => x.kind === "model" && (x.file === b.model || x.path === b.model));
-    if (!m) throw new Error(`no model file "${b.model}" (see status)`);
-    return core.newRun(m.path);
+  if (typeof b.model !== "string") {
+    if (run) return run;
+    throw new Error('say which "run", by its name, or which "model", by its file');
   }
-  throw new Error('say which "run", by its name, or which "model", by its file');
+  const m = core.models.find((x) => x.kind === "model" && (x.file === b.model || x.path === b.model));
+  if (!m) throw new Error(`no model file "${b.model}" (see status)`);
+  const fresh = core.newRun(m.path);
+  if (!run) return fresh;
+  return {
+    ...structuredClone(run),
+    id: fresh.id,
+    name: fresh.name,
+    model: m.path,
+    // the run's picture reader and draft when they're found for this model too (another quant, the same folder)
+    mmproj: !run.mmproj || m.mmproj.includes(run.mmproj) ? run.mmproj : fresh.mmproj,
+    draft: m.drafts.includes(run.draft) ? run.draft : "",
+    caps: fresh.caps,
+  };
 }
 
 function parse(body: string): Record<string, unknown> {

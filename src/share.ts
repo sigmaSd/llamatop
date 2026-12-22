@@ -190,10 +190,10 @@ const isIntegrated = (label: string) =>
 export const byUse = (cards: Card[]) =>
   [...cards].sort((a, b) => Number(isIntegrated(a.label)) - Number(isIntegrated(b.label)) || b.mib - a.mib);
 
-/** The arguments that put the vision model on another card than the model's, as a shared run had it: the last of this
- * computer's, or the processor when there's only one. */
-export function visionApart(cards: Card[]): string[] {
-  return cards.length > 1 ? ["-mmdev", byUse(cards).at(-1)!.name] : ["--no-mmproj-offload"];
+/** Where the vision model goes when a shared run had it on another card than the model's (the option mmprojDevice):
+ * the last of this computer's cards, or the processor ("none") when there's only one. */
+export function visionApart(cards: Card[]): string {
+  return cards.length > 1 ? byUse(cards).at(-1)!.name : "none";
 }
 
 /**
@@ -205,13 +205,16 @@ export function toRun(
   r: SharedRun,
   files: { draft?: string; loras?: string[] } = {},
   smaller = false,
-): Pick<Run, "options" | "extraArgs" | "env" | "loras"> {
+): Pick<Run, "options" | "extraArgs" | "env" | "loras" | "draft"> {
   const options: Record<string, unknown> = {};
   const extra: string[] = [];
   for (const [flag, value] of Object.entries(r.flags)) {
     if (smaller && (flag === "-ngl" || flag === "--fit" || flag === "-fitt")) continue;
     if (flag === "--spec-type") {
-      const types = value.split(",");
+      // the draft's own type: the run's draft says it (src/runs.ts runArgs, from its file)
+      const types = value
+        .split(",")
+        .filter((t) => !(files.draft && t.startsWith("draft-") && t !== "draft-mtp"));
       const ngram = types.filter((t) => t.startsWith("ngram-"));
       const fits =
         ngram.length < 2 &&
@@ -223,17 +226,20 @@ export function toRun(
       } else extra.push(flag, value);
       continue;
     }
+    // the draft's context as precise as the model's: llamatop gives it that (src/runs.ts runArgs)
+    if ((flag === "-ctkd" && value === r.flags["-ctk"]) || (flag === "-ctvd" && value === r.flags["-ctv"]))
+      continue;
     const o = OPTIONS.find((x) => x.flag === flag);
     if (!o || (o.choices && !o.choices.includes(value))) extra.push(flag, ...(value ? [value] : []));
     else options[o.key] = o.kind === "switch" ? true : value;
   }
   // it didn't guess ahead: nor does this one, though the model may have the layer for it (auto would use it)
   if (!("--spec-type" in r.flags)) options.mtp = "off";
-  if (files.draft) extra.push("-md", files.draft);
   return {
     options: cleanOptions(options),
     extraArgs: extra.map(quote).join(" "),
     env: { ...r.env },
     loras: files.loras ?? [],
+    draft: files.draft ?? "",
   };
 }

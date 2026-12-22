@@ -125,6 +125,21 @@ test("models: a looped model's KV cache counts every pass through its loop", asy
   expect(memoryEstimate(m, 32768).kv / 2 ** 20).toBe(1264);
 });
 
+test("models: a draft model (DFlash, EAGLE-3) is a draft of the models next to it, never a model of its own", async () => {
+  const dir = scratch("drafts");
+  fakeModel(join(dir, "a", "Alpha-IQ3_XXS.gguf"), { "general.name": "Alpha" });
+  fakeModel(join(dir, "a", "dflash-Alpha-Q4_K_M.gguf"), {
+    "general.architecture": "dflash",
+    "dflash.block_count": 5,
+  });
+  fakeModel(join(dir, "b", "Beta-Q4_K_M.gguf"), { "general.name": "Beta" });
+  const models = await new ModelFinder().find([dir]);
+  const byFile = Object.fromEntries(models.map((m) => [m.file, m]));
+  expect(byFile["dflash-Alpha-Q4_K_M.gguf"].kind).toBe("draft");
+  expect(byFile["Alpha-IQ3_XXS.gguf"].drafts).toEqual([join(dir, "a", "dflash-Alpha-Q4_K_M.gguf")]);
+  expect(byFile["Beta-Q4_K_M.gguf"].drafts).toEqual([]);
+});
+
 test("models: a model's layers to guess ahead with (MTP) are read from its header", async () => {
   const { describe: describeModel } = await import("../src/models.ts");
   const header = (meta: Record<string, unknown>) =>

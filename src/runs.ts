@@ -11,6 +11,8 @@ export interface Run {
   model: string;
   /** An mmproj file, or "" for none. */
   mmproj: string;
+  /** A draft model that guesses ahead for it (a DFlash or EAGLE-3 file, src/models.ts DRAFT_ARCHS), or "" for none. */
+  draft: string;
   /** LoRA adapters, applied at full strength. */
   loras: string[];
   /** The llama-server to run; "" for the default one (Settings). */
@@ -73,6 +75,15 @@ export const OPTIONS: Option[] = [
     help: "Which to use, as llama-server --list-devices names them: Vulkan1, ROCm0, or several (Vulkan0,Vulkan1); none: the CPU only",
     kind: "text",
     placeholder: "all",
+    group: "Memory",
+  },
+  {
+    key: "mmprojDevice",
+    flag: "-mmdev",
+    label: "Pictures read on",
+    help: "The card that reads pictures (the vision file), as --list-devices names it; none: the processor. Another card than the model's leaves it that much more memory",
+    kind: "text",
+    placeholder: "the model's",
     group: "Memory",
   },
   {
@@ -453,6 +464,8 @@ export function quote(arg: string): string {
  * memory for saved conversations (--cache-ram, MiB) a run that sets none gets (cacheRamDefault). */
 export interface Can {
   mtp?: boolean;
+  /** The draft's --spec-type (from its file's architecture, src/models.ts DRAFT_ARCHS): draft-dflash when unknown. */
+  draft?: string;
   cacheRam?: number;
 }
 
@@ -489,6 +502,7 @@ export function ownCacheRam(run: Run): boolean {
 export function runArgs(run: Run, can: Can = {}): string[] {
   const args = ["-m", run.model];
   if (run.mmproj) args.push("--mmproj", run.mmproj);
+  if (run.draft) args.push("-md", run.draft);
   for (const l of run.loras) args.push("--lora", l);
   args.push("-a", run.name);
   for (const o of OPTIONS) {
@@ -500,13 +514,24 @@ export function runArgs(run: Run, can: Can = {}): string[] {
     else args.push(o.flag, String(v));
   }
   const extra = splitArgs(run.extraArgs);
-  // guessing ahead: MTP (auto when the model has the layer and the build the option) and guesses from repeats, in
-  // one --spec-type; typed in extra args, theirs
+  // the draft's context (a draft model's or MTP's), as precise as the model's (llama.cpp's own is f16 whatever the
+  // model's)
+  const mtp = String(run.options.mtp ?? "auto");
+  const mtpOn = mtp === "on" || (mtp === "auto" && !!can.mtp && !run.draft);
+  if (run.draft || mtpOn) {
+    for (const [key, flag] of [
+      ["cacheK", "-ctkd"],
+      ["cacheV", "-ctvd"],
+    ] as const)
+      if (isSet(run.options[key]) && !extra.includes(flag)) args.push(flag, String(run.options[key]));
+  }
+  // guessing ahead: MTP (auto when the model has the layer and the build the option; not beside a draft model), the
+  // draft model, and guesses from repeats, in one --spec-type; typed in extra args, theirs
   if (!extra.includes("--spec-type")) {
-    const mtp = String(run.options.mtp ?? "auto");
     const ngram = String(run.options.ngram ?? "");
     const types = [];
-    if (mtp === "on" || (mtp === "auto" && can.mtp)) types.push("draft-mtp");
+    if (mtpOn) types.push("draft-mtp");
+    if (run.draft) types.push(can.draft ?? "draft-dflash");
     if (ngram) types.push(ngram);
     if (types.length) args.push("--spec-type", types.join(","));
     else if (mtp === "off" && can.mtp) args.push("--spec-type", "none");
@@ -515,6 +540,28 @@ export function runArgs(run: Run, can: Can = {}): string[] {
   if (can.cacheRam !== undefined && !ownCacheRam(run)) args.push("--cache-ram", String(can.cacheRam));
   args.push(...extra);
   return args;
+}
+
+/**
+ * The run reads pictures off the model's cards: on the processor (-mmdev none, --no-mmproj-offload) or on a card its
+ * -dev list leaves out. With no -dev list, llama.cpp may use every card: the vision model counts as the model's.
+ */
+export function picturesElsewhere(run: Run): boolean {
+  const args = runArgs(run);
+  if (args.includes("--no-mmproj-offload")) return true;
+  const at = (flags: string[]) => {
+    let v = "";
+    for (let i = 0; i < args.length - 1; i++) if (flags.includes(args[i])) v = args[i + 1];
+    return v;
+  };
+  const on = at(["-mmdev", "--mmproj-device"]);
+  if (!on) return false;
+  if (on === "none") return true;
+  const cards = at(["-dev", "--device"])
+    .split(",")
+    .map((c) => c.trim())
+    .filter(Boolean);
+  return cards.length > 0 && !cards.includes(on);
 }
 
 /** The run's --load-mode (the form's, or typed in extra args, the last one said; --no-mmap is none): auto when none. */
@@ -555,6 +602,8 @@ export function commandLine(run: Run, binary: string, can: Can = {}): string {
   const env = Object.entries(run.env).map(([k, v]) => `${k}=${quote(v)}`);
   return [...env, quote(binary), ...runArgs(run, can).map(quote)].join(" ");
 }
+
+const isSet = (v: unknown) => v !== undefined && v !== "" && v !== false;
 
 /** A run's options as stored: only known keys, of the right type, empty ones dropped. */
 export function cleanOptions(input: Record<string, unknown>): Run["options"] {

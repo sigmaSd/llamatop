@@ -13,6 +13,7 @@ const run = (name: string, over: Partial<Run> = {}): Run => ({
   name,
   model: "/m/x.gguf",
   mmproj: "",
+  draft: "",
   loras: [],
   binary: "",
   options: { ctx: 32768 },

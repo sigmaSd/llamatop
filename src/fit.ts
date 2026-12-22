@@ -12,7 +12,7 @@ import { execFile } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { type Run, runArgs } from "./runs.ts";
+import { picturesElsewhere, type Run, runArgs } from "./runs.ts";
 
 /** Where a run would go, in MiB (llama-fit-params's figures). */
 export interface Fit {
@@ -23,7 +23,7 @@ export interface Fit {
   /** Layers on the cards, and how many of those keep their experts in the computer's memory; null: as asked.
    * `passes`: a looped model's count as llama.cpp gives it, each pass through the loop a layer (withBlocks). */
   layers: { total: number; partial: number; passes?: number } | null;
-  /** The mmproj file's size: on the card besides the above (unless --no-mmproj-offload). */
+  /** The mmproj file's size: on the card besides the above; 0 when it reads pictures elsewhere (picturesElsewhere). */
   vision: number;
   /** The options llama.cpp would use (what it printed, e.g. "-c 262144 -ngl -1"). */
   fitted: string;
@@ -314,7 +314,11 @@ export class Fitter {
           120_000,
         );
         const fit = parseFit(err, out);
-        const vision = r.mmproj ? ((await stat(r.mmproj).catch(() => ({ size: 0 }))).size / 2 ** 20) | 0 : 0;
+        // the vision model on the processor or another card: none of it on the model's
+        const vision =
+          r.mmproj && !picturesElsewhere(r)
+            ? ((await stat(r.mmproj).catch(() => ({ size: 0 }))).size / 2 ** 20) | 0
+            : 0;
         // a failure it didn't explain in its log: the program's own (a refused option, a model it can't read)
         const problem = fit.problem || (failed ? err.trim().split("\n").at(-1) || failed : "");
         return { ...fit, vision, problem };

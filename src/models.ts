@@ -1,7 +1,8 @@
 // Finding the models: the .gguf files in a short list of folders — the common places (llama.cpp's and Hugging
 // Face's download caches, LM Studio's folder, ~/models) and the ones the user adds in Settings. Each folder is
 // looked through a few levels deep, never the whole disk. A file's header (src/gguf.ts) says what it is: a
-// model, a multimodal projector (mmproj), a LoRA adapter, or a vocabulary-only file (llama.cpp's test files),
+// model, a multimodal projector (mmproj), a LoRA adapter, a draft model (DFlash, EAGLE-3: it guesses for a model, never
+// runs alone), or a vocabulary-only file (llama.cpp's test files),
 // which is left out. A model split in parts (-00001-of-00003) is one model, named by its first part.
 // Headers are kept by path, size and modification time: a second look reads only what changed.
 
@@ -12,7 +13,10 @@ import { type GgufHeader, type GgufValue, readGguf, tensorBytes } from "./gguf.t
 
 /** A speech-to-text model is transcribe.cpp's (its header's stt.* keys): the gateway's /v1/audio/transcriptions
  * runs it (src/speech.ts), not llama.cpp. */
-export type FileKind = "model" | "mmproj" | "adapter" | "speech";
+export type FileKind = "model" | "mmproj" | "adapter" | "speech" | "draft";
+
+/** Architectures of the drafts that only guess for another model (it reads their guesses: --spec-type draft-…). */
+export const DRAFT_ARCHS: Record<string, string> = { dflash: "draft-dflash", eagle3: "draft-eagle3" };
 
 export interface ModelFile {
   path: string;
@@ -46,6 +50,8 @@ export interface ModelFile {
   efforts?: string[];
   /** mmproj files next to it (a model's possible eyes). */
   mmproj: string[];
+  /** Draft models next to it (DRAFT_ARCHS): what can guess ahead for it, when it has no layer of its own for that. */
+  drafts: string[];
   /** Layers it has to guess the next words with (MTP, `<arch>.nextn_predict_layers`): with one, llama.cpp can
    * guess a few words ahead and check them at once, writing about twice as fast (src/runs.ts runArgs). */
   mtp: number;
@@ -186,6 +192,7 @@ export function describe(path: string, header: GgufHeader, size: number) {
   if (stt) kind = "speech";
   else if (type === "mmproj" || arch === "clip" || lower.includes("mmproj")) kind = "mmproj";
   else if (type === "adapter") kind = "adapter";
+  else if (arch in DRAFT_ARCHS) kind = "draft";
   else if (type === "vocab" || header.tensorCount === 0) return null;
   else kind = "model";
   const a = (k: string) => m[`${arch}.${k}`];
@@ -279,6 +286,7 @@ export function describe(path: string, header: GgufHeader, size: number) {
     thinkingSwitch: /\benable_thinking\b/.test(template),
     ...efforts(template),
     mmproj: [],
+    drafts: [],
     ...(stt
       ? {
           speech: {
@@ -304,7 +312,7 @@ interface Seen {
 
 /** 2: token tables in bytes, measured from the tensor lists, and later parts read for theirs; 3: sampling; 4: speech
  * models (kind "speech"); 7: efforts listed as a map's keys (Muse Glimmer). */
-const SEEN = 7;
+const SEEN = 8;
 
 /** The .gguf files under `root`, `depth` levels down (hidden folders and node_modules skipped). */
 async function ggufsUnder(root: string, depth: number, out: string[]) {
@@ -387,7 +395,7 @@ export class ModelFinder {
       if (!seen) continue;
       if (!seen.model) continue;
       const real = await realpath(path).catch(() => path);
-      if (!byReal.has(real)) byReal.set(real, { ...seen.model, mmproj: [] });
+      if (!byReal.has(real)) byReal.set(real, { ...seen.model, mmproj: [], drafts: [] });
     }
     for (const path of this.#seen.keys()) if (!keep.has(path)) this.#seen.delete(path);
 
@@ -401,10 +409,11 @@ export class ModelFinder {
       if (token) m.tokenTable = token;
       if (layer) m.layerTable = layer;
     }
-    // a model's mmproj: the projectors in its own folder
+    // a model's mmproj and drafts: the projectors and drafts in its own folder
     for (const m of all) {
       if (m.kind !== "model") continue;
       m.mmproj = all.filter((p) => p.kind === "mmproj" && p.dir === m.dir).map((p) => p.path);
+      m.drafts = all.filter((p) => p.kind === "draft" && p.dir === m.dir).map((p) => p.path);
     }
     return all.sort((a, b) => a.kind.localeCompare(b.kind) || a.title.localeCompare(b.title));
   }
@@ -429,7 +438,7 @@ export interface Estimate {
   weights: number;
   mmproj: number;
   kv: number;
-  /** Guessing ahead (MTP): its layer's weights and its own KV cache; 0 when the run doesn't. */
+  /** Guessing ahead: the MTP layer's weights and its own KV cache, or the draft model's file; 0 when the run doesn't. */
   mtp: number;
   /** The token tables: the part llama.cpp always keeps on the computer's side, however many layers are on the
    * card (its memory tables count them with the computer's memory, read from the disk or not). */
@@ -454,6 +463,7 @@ export function memoryEstimate(
   mmproj = 0,
   mtp = false,
   lazy = "auto",
+  draft = 0,
 ): Estimate {
   const bk = KV_BYTES[cacheK] ?? 2,
     bv = KV_BYTES[cacheV] ?? 2;
@@ -463,11 +473,13 @@ export function memoryEstimate(
   const tokenTable = (m.tokenTable ?? 0) + (m.layerTable ?? 0);
   // MTP: its layers' share of the layers (a layer's worth each, the tables left out: Qwen4's is a third of the
   // file), and a KV cache of their own as long as the context
+  // a draft model: its file (its KV cache is a few layers', left out)
   const guess =
-    mtp && m.mtp > 0 && m.layers > 0
+    draft ||
+    (mtp && m.mtp > 0 && m.layers > 0
       ? ((m.size - tokenTable) / m.layers) * m.mtp +
         m.mtp * tokens * ((m.mtpKv?.k ?? 0) * bk + (m.mtpKv?.v ?? 0) * bv)
-      : 0;
+      : 0);
   const disk = lazyTable(m, lazy) ? m.layerTable : 0;
   const weights = m.size - disk;
   return { weights, mmproj, kv, mtp: guess, tokenTable, disk, total: weights + mmproj + kv + guess, tokens };

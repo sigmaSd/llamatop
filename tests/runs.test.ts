@@ -11,6 +11,7 @@ import {
   mapped,
   nameFor,
   ownCacheRam,
+  picturesElsewhere,
   type Run,
   runArgs,
   splitArgs,
@@ -21,6 +22,7 @@ const run = (over: Partial<Run> = {}): Run => ({
   name: "qwen-64k",
   model: "/m/Qwen.gguf",
   mmproj: "",
+  draft: "",
   loras: [],
   binary: "",
   options: {},
@@ -112,9 +114,49 @@ test("runs: guessing ahead (MTP) is on by itself when the model and build can, a
   );
 });
 
+test("runs: a draft model guesses in place of MTP, with its own type and the model's context precision", () => {
+  const args = (over: Partial<Run>, can: { mtp?: boolean; draft?: string }) =>
+    runArgs(run(over), can).join(" ");
+  const draft = "/m/dflash-Qwen-Q4_K_M.gguf";
+  const both = args(
+    { draft, options: { cacheK: "q8_0", cacheV: "q8_0", ngram: "ngram-mod" } },
+    { mtp: true, draft: "draft-dflash" },
+  );
+  expect(both).toContain(`-md ${draft}`);
+  expect(both).toContain("-ctkd q8_0 -ctvd q8_0");
+  // MTP left at auto stays off beside a draft
+  expect(both).toContain("--spec-type draft-dflash,ngram-mod");
+  // a draft whose type llamatop doesn't know: llama.cpp's DFlash driver, which reads the draft's head
+  expect(args({ draft }, {})).toContain("--spec-type draft-dflash");
+  // the draft's context typed in the extra arguments: theirs
+  expect(
+    args({ draft, options: { cacheK: "q8_0" }, extraArgs: "-ctkd f16" }, {}).match(/-ctkd/g),
+  ).toHaveLength(1);
+  expect(args({}, { mtp: true })).not.toContain("-md");
+  // MTP's context too: llama.cpp gives it the draft's precision
+  expect(args({ options: { cacheK: "q8_0", cacheV: "q8_0" } }, { mtp: true })).toContain(
+    "-ctkd q8_0 -ctvd q8_0",
+  );
+  expect(args({ options: { cacheK: "q8_0", mtp: "off" } }, { mtp: true })).not.toContain("-ctkd");
+});
+
+test("runs: pictures read off the model's cards: on the processor, or a card its list leaves out", () => {
+  const off = (options: Run["options"], extraArgs = "") => picturesElsewhere(run({ options, extraArgs }));
+  expect(off({})).toBe(false);
+  expect(off({ mmprojDevice: "none" })).toBe(true);
+  expect(off({}, "--no-mmproj-offload")).toBe(true);
+  expect(off({ device: "Vulkan1", mmprojDevice: "Vulkan0" })).toBe(true);
+  expect(off({ device: "Vulkan0,Vulkan1", mmprojDevice: "Vulkan0" })).toBe(false);
+  // no list of cards: llama.cpp may use them all
+  expect(off({ mmprojDevice: "Vulkan0" })).toBe(false);
+});
+
 test("runs: the cards and how guesses are picked are plain flags", () => {
-  const args = runArgs(run({ options: { device: "Vulkan1", draftSampling: "probabilistic" } })).join(" ");
+  const args = runArgs(
+    run({ options: { device: "Vulkan1", mmprojDevice: "Vulkan0", draftSampling: "probabilistic" } }),
+  ).join(" ");
   expect(args).toContain("-dev Vulkan1");
+  expect(args).toContain("-mmdev Vulkan0");
   expect(args).toContain("--spec-draft-sampling probabilistic");
 });
 

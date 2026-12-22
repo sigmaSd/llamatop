@@ -111,6 +111,20 @@ const SHOTS: Shot[] = [
     block: "center",
   },
   {
+    name: "draft-dark",
+    view: { kind: "run", run: "gemma-4-26b" },
+    theme: "dark",
+    scrollTo: ".card.guess",
+    block: "center",
+    open: ["model", "speed"],
+  },
+  {
+    name: "draft-model-light",
+    view: { kind: "run", run: "gemma-4-26b" },
+    theme: "light",
+    open: ["model"],
+  },
+  {
     name: "guesses-dark",
     view: { kind: "run", run: "qwen3.8-27b" },
     theme: "dark",

@@ -849,15 +849,16 @@ function liveView(run: RunView) {
       "div",
       { class: "row" },
       h("span", { class: `pill ${phase}` }, h("span", { class: `dot ${phase}` }), label[phase] ?? phase),
-      guesses
+      guesses || run.draft
         ? h(
             "span",
             {
               class: "pill mtp",
-              title:
-                "Guesses a few words ahead with the model's own layer for it, and checks them at once: faster, up to twice (Speed → Guess ahead)",
+              title: run.draft
+                ? "A draft model guesses a block of words ahead, and the model checks them at once: faster (Speed → Guessing ahead)"
+                : "Guesses a few words ahead with the model's own layer for it, and checks them at once: faster, up to twice (Speed → Guess ahead)",
             },
-            "MTP",
+            run.draft ? "draft" : "MTP",
           )
         : null,
       h("span", { class: "grow" }),
@@ -1224,10 +1225,11 @@ function brief(o: Option, v: unknown) {
 function guessBrief(run: RunView) {
   const auto = run.options.mtp === undefined || run.options.mtp === "auto";
   const kind = String(run.options.ngram ?? "");
-  const mtpOn = run.options.mtp === "on" || (auto && run.mtp);
-  if (!mtpOn && !kind) return "no guessing";
-  const parts = [mtpOn && kind ? `MTP + ${kind}` : mtpOn ? "MTP" : kind];
-  if (mtpOn && isSet(run.options.draftMax)) parts.push(`${String(run.options.draftMax)} ahead`);
+  const mtpOn = run.options.mtp === "on" || (auto && run.mtp && !run.draft);
+  const guesser = run.draft ? "draft" : mtpOn ? "MTP" : "";
+  if (!guesser && !kind) return "no guessing";
+  const parts = [guesser && kind ? `${guesser} + ${kind}` : guesser || kind];
+  if (guesser && isSet(run.options.draftMax)) parts.push(`${String(run.options.draftMax)} ahead`);
   if (isSet(run.options.draftSampling)) parts.push(String(run.options.draftSampling));
   return parts.join(", ");
 }
@@ -1241,7 +1243,7 @@ function optionsBrief(run: RunView, list: Option[], none: string) {
 /** The fields drawn in the guessing-ahead block (guessBlock), not in Speed's grid. */
 const GUESS = new Set(["mtp", "draftMax", "ngram", "draftSampling"]);
 const option = (key: string) => OPTIONS.find((o) => o.key === key)!;
-type GuessMode = "off" | "mtp" | "rep" | "both";
+type GuessMode = "off" | "mtp" | "rep" | "both" | "draft";
 const GUESS_MODES: [GuessMode, string, string][] = [
   ["off", "Off", "Each word is written one at a time."],
   [
@@ -1249,39 +1251,51 @@ const GUESS_MODES: [GuessMode, string, string][] = [
     "Model (MTP)",
     "The model's guessing layer guesses a few words and checks them at once: faster (Qwen 3.8 27B twice, Qwen4 1.3×), a little more card memory.",
   ],
+  // "mtp" with a draft model as the guesser (guessBlock)
+  [
+    "draft",
+    "Model",
+    "A small draft model guesses a block of words and the model checks them at once: faster, the draft's size more card memory.",
+  ],
   [
     "rep",
     "Repeats",
     "Guesses the next words from what the conversation already said (code, files read back): no card memory needed.",
   ],
-  [
-    "both",
-    "Both",
-    "The model's guessing layer, and guesses from repeats where the conversation repeats itself.",
-  ],
+  ["both", "Both", "The model's guesses, and guesses from repeats where the conversation repeats itself."],
 ];
+/** The modes the control shows: "draft" is "mtp" told apart, not a button of its own. */
+const GUESS_BUTTONS = GUESS_MODES.filter(([m]) => m !== "draft");
 
 /**
- * Speed's guessing ahead, as one choice: off, the model's own layer (MTP), repeats (an n-gram type), or both, the
- * one --spec-type src/runs.ts runArgs passes; then only the fields that choice uses. MTP left at auto (a run never
- * set) shows as it runs: on when the model and build can.
+ * Speed's guessing ahead, as one choice: off, the model's guesses, repeats (an n-gram type), or both, the one
+ * --spec-type src/runs.ts runArgs passes; then only the fields that choice uses. The model guesses with its own layer
+ * (MTP) or with a draft model next to it (DFlash, EAGLE-3), picked under "Guessed by" when it has one. MTP left at
+ * auto (a run never set) shows as it runs: on when the model and build can, and there's no draft.
  */
 function guessBlock(run: RunView) {
   const auto = run.options.mtp === undefined || run.options.mtp === "auto";
   const kind = String(run.options.ngram ?? "");
-  const mtpOn = run.options.mtp === "on" || (auto && run.mtp);
-  const mode: GuessMode = mtpOn ? (kind ? "both" : "mtp") : kind ? "rep" : "off";
-  const usesMtp = mode === "mtp" || mode === "both";
+  const drafts = [...(state!.models.find((m) => m.path === run.model)?.drafts ?? [])];
+  if (run.draft && !drafts.includes(run.draft)) drafts.push(run.draft);
+  const mtpOn = run.options.mtp === "on" || (auto && run.mtp && !run.draft);
+  const guesses = mtpOn || !!run.draft;
+  const mode: GuessMode = guesses ? (kind ? "both" : "mtp") : kind ? "rep" : "off";
+  const usesModel = mode === "mtp" || mode === "both";
+  const usesMtp = usesModel && !run.draft;
   const usesRepeats = mode === "rep" || mode === "both";
   const pick = (m: GuessMode) => {
+    const model = m === "mtp" || m === "both";
+    // the model's guesser: the one it has, else its own layer when it has one, else its first draft
+    const draft = !model ? "" : guesses ? run.draft : run.mtp || !drafts.length ? "" : drafts[0];
     const options: Record<string, unknown> = {
       ...run.options,
-      mtp: m === "mtp" || m === "both" ? "on" : "off",
+      mtp: model && !draft ? "on" : "off",
       ngram: m === "rep" || m === "both" ? kind || "ngram-mod" : "",
     };
-    void update(run, { options });
+    void update(run, { options, draft });
   };
-  const notes = [GUESS_MODES.find(([m]) => m === mode)![2]];
+  const notes = [GUESS_MODES.find(([m]) => m === (mode === "mtp" && run.draft ? "draft" : mode))![2]];
   if (usesMtp && auto) notes.push("On by itself: the model and the build have the layer for it.");
   let typed = false;
   try {
@@ -1297,7 +1311,7 @@ function guessBlock(run: RunView) {
     h(
       "div",
       { class: "seg", role: "group", "aria-label": "Guessing ahead" },
-      ...GUESS_MODES.map(([m, label]) =>
+      ...GUESS_BUTTONS.map(([m, label]) =>
         h(
           "button",
           {
@@ -1306,7 +1320,7 @@ function guessBlock(run: RunView) {
             "data-f": `guess-${m}`,
             onclick: () => pick(m),
           },
-          label,
+          m === "mtp" && drafts.length ? "Model" : label,
         ),
       ),
     ),
@@ -1330,7 +1344,31 @@ function guessBlock(run: RunView) {
       : h(
           "div",
           { class: "grid" },
-          usesMtp ? optionField(run, option("draftMax")) : null,
+          usesModel && drafts.length
+            ? h(
+                "label",
+                { class: "field set", title: "-md" },
+                h("span", null, "Guessed by"),
+                h(
+                  "select",
+                  {
+                    "data-f": "draft",
+                    onchange: (e: Event) => {
+                      const v = (e.target as HTMLSelectElement).value;
+                      void update(run, { options: { ...run.options, mtp: v ? "off" : "on" }, draft: v });
+                    },
+                  },
+                  run.mtp || !run.draft
+                    ? h("option", { value: "", selected: !run.draft }, "its own layer (MTP)")
+                    : null,
+                  ...drafts.map((d) =>
+                    h("option", { value: d, selected: d === run.draft }, stem(d.split("/").at(-1)!)),
+                  ),
+                ),
+                h("small", null, "A draft model is a small file of its own, next to the model."),
+              )
+            : null,
+          usesModel ? optionField(run, option("draftMax")) : null,
           usesRepeats
             ? h(
                 "label",
@@ -1352,6 +1390,38 @@ function guessBlock(run: RunView) {
             : null,
           optionField(run, option("draftSampling")),
         ),
+  );
+}
+
+/**
+ * Where the vision model reads pictures (-mmdev), beside the Vision field: the model's cards (llama.cpp's own), one of
+ * the cards the build lists, or the processor. Another card than the model's (the computer's own graphics) leaves the
+ * model that much more of its card.
+ */
+function picturesField(run: RunView) {
+  const o = option("mmprojDevice");
+  if (!run.cards) return optionField(run, o);
+  const value = String(run.options.mmprojDevice ?? "");
+  const known = value === "" || value === "none" || run.cards.some((c) => c.name === value);
+  return h(
+    "label",
+    { class: `field${value ? " set" : ""}`, title: o.flag },
+    h("span", null, o.label),
+    h(
+      "select",
+      {
+        "data-f": "o-mmprojDevice",
+        onchange: (e: Event) =>
+          update(run, { options: { ...run.options, mmprojDevice: (e.target as HTMLSelectElement).value } }),
+      },
+      h("option", { value: "", selected: value === "" }, "the model's cards"),
+      ...run.cards.map((c) =>
+        h("option", { value: c.name, selected: c.name === value }, `${c.name} · ${c.label}`),
+      ),
+      h("option", { value: "none", selected: value === "none" }, "the processor"),
+      known ? null : h("option", { value, selected: true }, `${value} (not listed by this build)`),
+    ),
+    h("small", null, "Another card than the model's leaves it that much more memory."),
   );
 }
 
@@ -1579,7 +1649,11 @@ function runView(run: RunView) {
         "Model",
         [
           model ? stem(model.file) : `missing: ${shortPath(run.model)}`,
-          run.mmproj ? "vision" : "",
+          run.mmproj
+            ? isSet(run.options.mmprojDevice)
+              ? `vision on ${run.options.mmprojDevice === "none" ? "the processor" : String(run.options.mmprojDevice)}`
+              : "vision"
+            : "",
           run.loras.length ? `${run.loras.length} LoRA` : "",
           run.binary ? shortPath(run.binary).split("/").slice(-2).join("/") : "default build",
         ]
@@ -1630,6 +1704,7 @@ function runView(run: RunView) {
               ),
             ),
           ),
+          run.mmproj ? picturesField(run) : null,
           h(
             "label",
             { class: "field" },
@@ -1674,7 +1749,11 @@ function runView(run: RunView) {
 
       ...groups.map((g) => {
         const list = OPTIONS.filter(
-          (o) => o.group === g && !GUESS.has(o.key) && !(o.key === "device" && run.cards),
+          (o) =>
+            o.group === g &&
+            !GUESS.has(o.key) &&
+            o.key !== "mmprojDevice" &&
+            !(o.key === "device" && run.cards),
         );
         const none =
           g === "Sampling" && run.defaults && Object.keys(run.defaults).length
@@ -2090,7 +2169,9 @@ function fitNote(run: RunView, f: Fit, mtp: number): Kid {
       return h(
         "p",
         { class: "note warn" },
-        `With guessing ahead (MTP) it's ${mib(short)} over the card: turn MTP off, or free that much.`,
+        run.draft
+          ? `With its draft model it's ${mib(short)} over the card: take the draft off, or free that much.`
+          : `With guessing ahead (MTP) it's ${mib(short)} over the card: turn MTP off, or free that much.`,
       );
     return null;
   }
@@ -2129,7 +2210,9 @@ function fitNote(run: RunView, f: Fit, mtp: number): Kid {
       ),
     );
   }
-  const extra = [f.vision ? "vision" : "", mtp ? "MTP" : ""].filter(Boolean).join(" and ");
+  const extra = [f.vision ? "vision" : "", mtp ? (run.draft ? "the draft" : "MTP") : ""]
+    .filter(Boolean)
+    .join(" and ");
   return h(
     "div",
     { class: "note warn" },
@@ -2149,7 +2232,7 @@ function fitNote(run: RunView, f: Fit, mtp: number): Kid {
           { style: "margin: 6px 0 0" },
           `To keep all of it on the card, free ${mib(short + (f.margin || 0))} with the margin, ${mib(short)} without: ${[
             run.mmproj ? `no vision (${mib(f.vision)})` : "",
-            mtp ? "MTP off" : "",
+            mtp ? (run.draft ? "no draft" : "MTP off") : "",
             "a smaller context",
             String(run.options.cacheK ?? "f16") === "f16" ? "a q8_0 cache" : "",
           ]
@@ -2230,7 +2313,7 @@ function memoryView(run: RunView) {
             ["model", "model", est.weights / MiB],
             ["context", "context", est.kv / MiB],
             ["vision", "vision", est.mmproj / MiB],
-            ["mtp", "MTP", est.mtp / MiB],
+            ["mtp", run.draft ? "draft" : "MTP", est.mtp / MiB],
           ],
           est.total / MiB,
         ),
@@ -2275,8 +2358,9 @@ function memoryView(run: RunView) {
           ["scratch", "compute", d.compute],
           ["vision", "vision", f.vision],
           ["cache", "expert cache", cacheOf(i, d)],
-          // llama-fit-params doesn't take --spec-type: MTP's part is llamatop's estimate, on the first card
-          ["mtp", "MTP (estimate)", i === 0 ? (est?.mtp ?? 0) / MiB : 0],
+          // llama-fit-params takes neither --spec-type nor -md: MTP's or the draft's part is llamatop's estimate, on
+          // the first card
+          ["mtp", run.draft ? "draft (estimate)" : "MTP (estimate)", i === 0 ? (est?.mtp ?? 0) / MiB : 0],
         ];
         const used = parts.reduce((n, [, , x]) => n + x, 0);
         return [

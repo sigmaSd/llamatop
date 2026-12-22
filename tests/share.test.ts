@@ -135,11 +135,25 @@ test("a shared run used here: its flags are the run's options, what the form lac
   });
   expect(got.extraArgs).toBe("");
   expect(got.env).toEqual({ GGML_VK_RM_KQ: "4" });
-  // another drafter: its own flags, with the file's path here
-  const other = { ...RECORD, flags: { "--spec-type": "draft-dflash2,ngram-mod", "-ngld": "99", "-kvu": "" } };
-  expect(toRun(other, { draft: "/my models/d.gguf" }).extraArgs).toBe(
-    "--spec-type draft-dflash2,ngram-mod -ngld 99 -kvu -md '/my models/d.gguf'",
-  );
+  // a draft model: the run's draft, its type said by its file; what the form lacks, extra arguments
+  const other = {
+    ...RECORD,
+    flags: {
+      "-ctk": "q8_0",
+      "-ctkd": "q8_0",
+      "--spec-type": "draft-dflash2,ngram-mod",
+      "-ngld": "99",
+      "-kvu": "",
+    },
+  };
+  const drafted = toRun(other, { draft: "/my models/d.gguf" });
+  expect(drafted.draft).toBe("/my models/d.gguf");
+  expect(drafted.options).toMatchObject({ mtp: "off", ngram: "ngram-mod" });
+  expect(drafted.extraArgs).toBe("-ngld 99 -kvu");
+  // without the draft file, its type stays as it was
+  expect(toRun(other).extraArgs).toBe("--spec-type draft-dflash2,ngram-mod -ngld 99 -kvu");
+  // the draft's context as precise as the model's: the run's own, not an extra argument
+  expect(toRun({ ...RECORD, flags: { "-ctk": "q8_0", "-ctkd": "f16" } }).extraArgs).toBe("-ctkd f16");
   // a smaller card: llama.cpp decides what fits
   expect(toRun(RECORD, {}, true).options).not.toHaveProperty("ngl");
   expect(toRun(RECORD, {}, true).options).not.toHaveProperty("fit");
@@ -147,7 +161,8 @@ test("a shared run used here: its flags are the run's options, what the form lac
   expect(toRun({ ...RECORD, flags: {} }).options).toEqual({ mtp: "off" });
   // there and back
   const run = { ...got, model: "/m.gguf", mmproj: "", name: "x" } as unknown as Run;
-  expect(sortArgs(runArgs(run)).flags).toEqual(RECORD.flags);
+  // (with MTP's context as precise as the model's)
+  expect(sortArgs(runArgs(run)).flags).toEqual({ ...RECORD.flags, "-ctkd": "q8_0" });
 });
 
 test("the address that sends a run: the GitHub form filled in, or empty when the record is too long for it", () => {
@@ -194,9 +209,9 @@ test("a vision model on a card of its own: said without the card's name here, an
   const uhd = { name: "SYCL1", label: "Intel(R) UHD Graphics 770", mib: 30000 };
   expect(byUse([igpu, card])[0]).toBe(card);
   expect(byUse([uhd, arc])[0]).toBe(arc);
-  expect(visionApart([igpu, card])).toEqual(["-mmdev", "Vulkan0"]);
-  expect(visionApart([card])).toEqual(["--no-mmproj-offload"]);
-  expect(visionApart([])).toEqual(["--no-mmproj-offload"]);
+  expect(visionApart([igpu, card])).toBe("Vulkan0");
+  expect(visionApart([card])).toBe("none");
+  expect(visionApart([])).toBe("none");
 });
 
 test("a build's repository: the remote that has its commit, llama.cpp's own first, none for a commit of one's own", async () => {
