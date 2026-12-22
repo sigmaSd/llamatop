@@ -1,5 +1,8 @@
 import { expect, test } from "vite-plus/test";
-import { emptyPlacement, readLogLine, type Running } from "../src/processes.ts";
+import { join } from "node:path";
+import { FAKE_SERVER, fakeModel, scratch } from "./_env.ts";
+import { emptyPlacement, Processes, readLogLine, type Running } from "../src/processes.ts";
+import type { Run } from "../src/runs.ts";
 
 // llama-server's log (a Vulkan build, Qwen3.8 27B with MTP, November 2026): two answers at once, then one alone
 const LOG = `0.08.152.292 W resolve_fused_ops: layer 3 is assigned to device Vulkan1 but Flash Attention over K/V rows is assigned to device CPU (usually due to missing support)
@@ -113,3 +116,36 @@ sched_reserve:    Vulkan1 compute buffer size =   420.65 MiB`;
   expect(info.placement.compute.Vulkan1).toBeCloseTo(193.52 + 420.65);
   expect(info.placement.vision).toBe(1960.04);
 });
+
+test.skipIf(process.platform === "win32")(
+  "a run started twice at once gets one server, and stopping everything stops it",
+  async () => {
+    const dir = scratch("start-twice");
+    const model = join(dir, "a.gguf");
+    fakeModel(model, { "general.name": "Model A", "llama.block_count": 5 });
+    const run: Run = {
+      id: "a",
+      name: "a",
+      model,
+      mmproj: "",
+      draft: "",
+      loras: [],
+      binary: "",
+      options: { ctx: 8192 },
+      extraArgs: "",
+      env: {},
+      onDemand: false,
+      exclusive: false,
+      clients: { pi: false, opencode: false },
+      caps: { tools: false, reasoning: false },
+    };
+    const processes = new Processes(join(dir, "pids.json"), () => {});
+    const [one, two] = await Promise.all([
+      processes.start(run, FAKE_SERVER),
+      processes.start(run, FAKE_SERVER),
+    ]);
+    expect(two.pid).toBe(one.pid);
+    await processes.stopAll();
+    expect(() => process.kill(one.pid, 0)).toThrow(); // gone
+  },
+);

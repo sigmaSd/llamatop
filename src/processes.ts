@@ -134,6 +134,8 @@ class Proc {
 
 export class Processes {
   #procs = new Map<string, Proc>();
+  /** The starts that haven't spawned their server yet, by run. */
+  #spawning = new Map<string, Promise<Proc>>();
   #pidFile: string;
   #changed: () => void;
   #metrics: ReturnType<typeof setInterval>;
@@ -207,15 +209,33 @@ export class Processes {
    * is already loading or ready waits for it instead.
    */
   async start(run: Run, binary: string, opts: { timeoutMs?: number; can?: Can } = {}): Promise<Running> {
+    // another start of this run that hasn't spawned its server yet: wait for that one's, never a second server
+    // (its entry would be overwritten, and stop would never reach the first)
+    const spawning = this.#spawning.get(run.id);
+    if (spawning) {
+      await spawning.catch(() => {});
+      return this.start(run, binary, opts);
+    }
     const current = this.#procs.get(run.id);
     if (current && (current.info.phase === "loading" || current.info.phase === "ready")) {
       return this.#untilReady(current, opts.timeoutMs);
     }
+    const spawned = this.#spawn(run, binary, current, opts.can);
+    this.#spawning.set(run.id, spawned);
+    try {
+      return this.#untilReady(await spawned, opts.timeoutMs);
+    } finally {
+      if (this.#spawning.get(run.id) === spawned) this.#spawning.delete(run.id);
+    }
+  }
+
+  /** Start the run's llama-server, once the one before it (`current`) has stopped. */
+  async #spawn(run: Run, binary: string, current: Proc | undefined, can: Can | undefined): Promise<Proc> {
     if (current?.info.phase === "stopping") await current.exited;
 
     const port = await freePort();
     const key = randomUUID().replaceAll("-", "");
-    const args = [...runArgs(run, opts.can), ...serverArgs(port, key)];
+    const args = [...runArgs(run, can), ...serverArgs(port, key)];
     // the log at -lv 4 says where everything went (Placement), unless the run sets a verbosity of its own
     if (
       !args.some(
@@ -239,7 +259,7 @@ export class Processes {
       readyAt: 0,
       error: "",
       // the memory for saved conversations llamatop worked out follows the computer's memory, not the run: left out
-      launched: launchKey(binary, runArgs(run, { ...opts.can, cacheRam: undefined }), run.env),
+      launched: launchKey(binary, runArgs(run, { ...can, cacheRam: undefined }), run.env),
       speed: { prompt: 0, predicted: 0, busy: 0 },
       totals: noTotals(),
       last: null,
@@ -270,7 +290,7 @@ export class Processes {
     this.#writePids();
     this.#changed();
     void this.#watchHealth(proc);
-    return this.#untilReady(proc, opts.timeoutMs);
+    return proc;
   }
 
   async #watchHealth(proc: Proc) {
@@ -321,6 +341,8 @@ export class Processes {
 
   async stopAll() {
     clearInterval(this.#metrics);
+    // a server about to be spawned is stopped too
+    await Promise.all([...this.#spawning.values()].map((p) => p.catch(() => {})));
     await Promise.all([...this.#procs.keys()].map((id) => this.stop(id)));
   }
 
