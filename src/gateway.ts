@@ -8,6 +8,13 @@
 // the speech model (src/speech.ts), listed in /v1/models with meta.kind "transcribe". /llamatop/… is for agents finding the
 // best settings for this computer (src/search.ts), from this computer only.
 //
+// Signs of life: a model can take minutes to load or to read a long chat, and a phone can't tell that from a
+// connection that died. A streamed chat request with an `x-heartbeat: <id>` header (Llama Chat's; the id is the
+// client's own, random) gets a comment line every few seconds while nothing else comes, from before the run is even
+// up; once one was sent, what goes wrong is said in the stream, as the status is gone. Silence then means a lost
+// connection: the client asks again with the same id, which ends the request before it, or that one would keep
+// the run busy writing to nobody. /v1/models says it's there (meta.heartbeat, in seconds).
+//
 // Who may use it: requests addressed to 127.0.0.1 / localhost on its port only (no DNS rebinding from a web
 // page), carrying the gateway's key (Authorization: Bearer, written into pi's and opencode's configs). No
 // CORS headers: a web page can't read its answers either. When the user lets their tailnet in (src/tailnet.ts),
@@ -107,8 +114,15 @@ function sentKey(req: IncomingMessage): string {
   return typeof x === "string" ? x : "";
 }
 
+/** The answers that get signs of life. */
+const beating = new WeakSet<ServerResponse>();
+
 function error(res: ServerResponse, status: number, message: string) {
-  if (res.headersSent) return res.destroy();
+  if (res.headersSent) {
+    if (!beating.has(res) || res.destroyed) return res.destroy();
+    res.end(`data: ${JSON.stringify({ error: { message, type: "llamatop", code: status } })}\n\n`);
+    return;
+  }
   res.writeHead(status, { "content-type": "application/json" });
   // OpenAI's error shape: clients show `message`
   res.end(JSON.stringify({ error: { message, type: "llamatop", code: status } }));
@@ -124,6 +138,8 @@ export async function startGateway(
   opts: {
     port: number;
     key: () => string;
+    /** How often a sign of life is sent, in milliseconds. */
+    beat?: number;
     /**
      * The tailnet's addresses to listen on too, and the names requests to them may carry; `peers` says which of
      * the user's devices a request comes from (null: unknown, without the tailscale command), and
@@ -138,6 +154,29 @@ export async function startGateway(
   },
 ): Promise<Gateway> {
   let port = opts.port;
+  const beat = opts.beat ?? 5000;
+  /** The requests with signs of life under way, by their id. */
+  const living = new Map<string, ServerResponse>();
+
+  /** Sends signs of life on `res` until it ends; the function it gives is told each piece of the answer. */
+  function keepAlive(id: string, res: ServerResponse): (piece: Buffer) => void {
+    living.get(id)?.destroy(); // asked again: nobody reads that one any more
+    living.set(id, res);
+    beating.add(res);
+    let between = true; // two events, where a comment may go
+    const timer = setInterval(() => {
+      if (res.destroyed || res.writableEnded || res.writableNeedDrain || !between) return;
+      if (!res.headersSent)
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      res.write(": still here\n\n");
+    }, beat);
+    res.on("close", () => {
+      clearInterval(timer);
+      if (living.get(id) === res) living.delete(id);
+    });
+    return (piece) => void (between = piece.at(-1) === 10 && piece.at(-2) === 10);
+  }
+
   const hosts = [...HOSTS, ...(opts.tailnet?.hosts ?? [])].map((h) => h.toLowerCase());
   const loopback = (req: IncomingMessage) =>
     ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.localAddress ?? "");
@@ -172,6 +211,7 @@ export async function startGateway(
           kind: "chat",
           ready: r.ready,
           n_ctx: r.context,
+          heartbeat: beat / 1000,
           // as acp-chat's gateway lists its agents' (Llama Chat offers them)
           ...(r.efforts?.length ? { efforts: ordered(r.efforts) } : {}),
           // its template reads chat_template_kwargs.enable_thinking: Llama Chat offers to turn thinking off
@@ -268,6 +308,13 @@ export async function startGateway(
       return res.end();
     }
 
+    const id = req.headers["x-heartbeat"];
+    // (from here on, before its body is in: a photo can take a phone a while to send)
+    const passed =
+      req.method === "POST" && path.endsWith("/chat/completions") && typeof id === "string" && id
+        ? keepAlive(id, res)
+        : null;
+
     const body = req.method === "GET" || req.method === "HEAD" ? Buffer.alloc(0) : await readBody(req);
     let name = url.searchParams.get("model") ?? "";
     if (!name && body.length && (req.headers["content-type"] ?? "").includes("json")) {
@@ -310,10 +357,23 @@ export async function startGateway(
     upstream.headers.forEach((v, k) => {
       if (!DROP.has(k) && k !== "content-encoding") out[k] = v;
     });
-    res.writeHead(upstream.status, out);
+    if (res.headersSent) {
+      // a sign of life went first: a refusal goes as an event, on one line
+      if (!(upstream.headers.get("content-type") ?? "").includes("event-stream")) {
+        const said = await upstream.text();
+        let message = said;
+        try {
+          message = (JSON.parse(said) as { error?: { message?: string } }).error?.message ?? said;
+        } catch {
+          /* not JSON: as it is */
+        }
+        return error(res, upstream.status, message);
+      }
+    } else res.writeHead(upstream.status, out);
     if (!upstream.body) return res.end();
     const stream = Readable.fromWeb(upstream.body as import("node:stream/web").ReadableStream);
     stream.on("error", () => res.destroy());
+    if (passed) stream.on("data", passed);
     stream.pipe(res);
   }
 
