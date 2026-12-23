@@ -347,7 +347,8 @@ spawns(
       await c.beginBench(a.id);
       while (c.bench?.step !== 1) await new Promise((r) => setTimeout(r, 20));
       c.cancelBench();
-      while (c.bench) await new Promise((r) => setTimeout(r, 20));
+      // said once the run is stopped, a little after `bench` is cleared
+      while (c.bench || !c.benchError.error) await new Promise((r) => setTimeout(r, 20));
       expect(c.benchError).toEqual({ runId: a.id, error: "Measuring cancelled" });
       expect(c.state().runs[0].bench).toBeNull();
       expect(c.processes.live()).toEqual([]);
