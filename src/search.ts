@@ -16,7 +16,7 @@ import type { Binary } from "./binaries.ts";
 import type { Core } from "./core.ts";
 import type { ModelFile } from "./models.ts";
 import { checkRecord, type SharedRun, SITE } from "./record.ts";
-import { cleanOptions, OPTIONS, type Run, splitArgs } from "./runs.ts";
+import { cleanOptions, OPTIONS, type Run, splitArgs, usesNgramMod } from "./runs.ts";
 import { LLAMA_CPP, toRun } from "./share.ts";
 
 /** What a try changes: options by their key (null: back to llama.cpp's own), and "build", a llama-server's path. */
@@ -62,7 +62,7 @@ export const ENOUGH_ROUNDS = 3;
 /** The options an agent may set: what changes speed or memory. Not sampling, thinking or files: those change the answers. */
 const TUNABLE = (
   "ctx ngl device mmprojDevice fit fitTarget cacheK cacheV cpuMoe lazy moeCache swaFull loadMode " +
-  "flashAttn mtp draftMax ngram draftSampling threads batch ubatch noOpOffload splitMode"
+  "flashAttn mtp draftMax ngram ngramMin ngramMax draftSampling threads batch ubatch noOpOffload splitMode"
 ).split(" ");
 /** The context's precision goes no lower: below 8 bits the answers get worse, which the test doesn't see. */
 const PRECISE = ["f16", "bf16", "q8_0"];
@@ -112,6 +112,10 @@ export function changed(base: Run, change: Change, builds: Binary[] = []): Run {
     next[key] = value;
   }
   run.options = cleanOptions(next);
+  // not passed with another kind (src/runs.ts runArgs): the try would measure the run as it is, and say "same"
+  for (const key of ["ngramMin", "ngramMax"])
+    if (change[key] != null && !usesNgramMod(run))
+      throw new Error(`${key}: only ngram-mod uses it: set "ngram":"ngram-mod" in the same change`);
   return run;
 }
 

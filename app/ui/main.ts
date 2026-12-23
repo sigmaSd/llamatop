@@ -1221,6 +1221,10 @@ function brief(o: Option, v: unknown) {
   return `${o.label.replace(/ \(.*\)$/, "").toLowerCase()} ${String(v)}`;
 }
 
+/** ngram-mod's shortest or longest guess: the run's, else llama.cpp's own. */
+const guessLimit = (run: RunView, key: "ngramMin" | "ngramMax") =>
+  Number(run.options[key] ?? option(key).placeholder);
+
 /** Speed's guessing ahead in a few words, as guessBlock shows it. */
 function guessBrief(run: RunView) {
   const auto = run.options.mtp === undefined || run.options.mtp === "auto";
@@ -1228,7 +1232,13 @@ function guessBrief(run: RunView) {
   const mtpOn = run.options.mtp === "on" || (auto && run.mtp && !run.draft);
   const guesser = run.draft ? "draft" : mtpOn ? "MTP" : "";
   if (!guesser && !kind) return "no guessing";
-  const parts = [guesser && kind ? `${guesser} + ${kind}` : guesser || kind];
+  const { ngramMin, ngramMax } = run.options;
+  const length =
+    kind === "ngram-mod" && (isSet(ngramMin) || isSet(ngramMax))
+      ? ` ${guessLimit(run, "ngramMin")}–${guessLimit(run, "ngramMax")}`
+      : "";
+  const repeats = kind + length;
+  const parts = [guesser && kind ? `${guesser} + ${repeats}` : guesser || repeats];
   if (guesser && isSet(run.options.draftMax)) parts.push(`${String(run.options.draftMax)} ahead`);
   if (isSet(run.options.draftSampling)) parts.push(String(run.options.draftSampling));
   return parts.join(", ");
@@ -1241,7 +1251,7 @@ function optionsBrief(run: RunView, list: Option[], none: string) {
 }
 
 /** The fields drawn in the guessing-ahead block (guessBlock), not in Speed's grid. */
-const GUESS = new Set(["mtp", "draftMax", "ngram", "draftSampling"]);
+const GUESS = new Set(["mtp", "draftMax", "ngram", "ngramMin", "ngramMax", "draftSampling"]);
 const option = (key: string) => OPTIONS.find((o) => o.key === key)!;
 type GuessMode = "off" | "mtp" | "rep" | "both" | "draft";
 const GUESS_MODES: [GuessMode, string, string][] = [
@@ -1388,8 +1398,17 @@ function guessBlock(run: RunView) {
                 h("small", null, "How repeats are found; mod suits most."),
               )
             : null,
+          usesRepeats && kind === "ngram-mod" ? optionField(run, option("ngramMin")) : null,
+          usesRepeats && kind === "ngram-mod" ? optionField(run, option("ngramMax")) : null,
           optionField(run, option("draftSampling")),
         ),
+    usesRepeats && kind === "ngram-mod" && guessLimit(run, "ngramMin") > guessLimit(run, "ngramMax")
+      ? h(
+          "p",
+          { class: "note warn" },
+          `The shortest guess (${guessLimit(run, "ngramMin")}) is above the longest (${guessLimit(run, "ngramMax")}): only guesses of the full ${guessLimit(run, "ngramMax")} are tried. Lower the shortest or raise the longest.`,
+        )
+      : null,
   );
 }
 

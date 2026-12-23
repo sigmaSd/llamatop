@@ -152,6 +152,11 @@ test("a shared run used here: its flags are the run's options, what the form lac
   expect(drafted.extraArgs).toBe("-ngld 99 -kvu");
   // without the draft file, its type stays as it was
   expect(toRun(other).extraArgs).toBe("--spec-type draft-dflash2,ngram-mod -ngld 99 -kvu");
+  // the guess lengths have their fields
+  const short = { "--spec-ngram-mod-n-min": "12", "--spec-ngram-mod-n-max": "31" };
+  const shorter = toRun({ ...RECORD, flags: { ...RECORD.flags, ...short } });
+  expect(shorter.options).toMatchObject({ ngram: "ngram-mod", ngramMin: 12, ngramMax: 31 });
+  expect(shorter.extraArgs).toBe("");
   // the draft's context as precise as the model's: the run's own, not an extra argument
   expect(toRun({ ...RECORD, flags: { "-ctk": "q8_0", "-ctkd": "f16" } }).extraArgs).toBe("-ctkd f16");
   // a smaller card: llama.cpp decides what fits

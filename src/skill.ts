@@ -110,7 +110,8 @@ on another model file, to compare two quants of one model run the same way.
 2. Tell the user which changes you'll try and that it takes about 2 to 5 minutes for each, with their running model
    stopped meanwhile. If they asked for the search, go on without waiting for an answer.
 3. Send one \`try\` with 3 to 6 changes, the likeliest first: what a shared run on the same card uses, then
-   - \`{"ngram":"ngram-mod"}\`: rewriting files, often much faster
+   - \`{"ngram":"ngram-mod"}\`: rewriting files, often much faster; then the same with \`"ngramMin":12,"ngramMax":31\`:
+     shorter guesses, which can be faster still
    - \`{"mtp":"on"}\` with \`"draftMax"\` 1, 2 or 3: only if status says the model has the layer for it
    - \`{"ubatch":1024}\` or \`2048\` (with \`"batch"\` at least as large): reading prompts
    - \`{"cacheK":"q8_0","cacheV":"q8_0"}\`: when the model doesn't all fit on the card

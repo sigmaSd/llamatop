@@ -108,6 +108,16 @@ test("runs: guessing ahead (MTP) is on by itself when the model and build can, a
     "--spec-type ngram-mod",
   );
   expect(args({ options: { ngram: "ngram-mod" } }, {}).match(/--spec-type/g)).toHaveLength(1);
+  // how long a guess is: ngram-mod's flags, passed when it's the one that guesses, picked or typed
+  const lengths = { ngramMin: 12, ngramMax: 31 };
+  const flags = "--spec-ngram-mod-n-min 12 --spec-ngram-mod-n-max 31";
+  expect(args({ options: { ngram: "ngram-mod", ...lengths } }, {})).toContain(flags);
+  expect(args({ options: { ngram: "ngram-simple", ...lengths } }, {})).not.toContain("ngram-mod");
+  expect(args({ options: lengths }, {})).not.toContain("ngram-mod");
+  expect(args({ options: lengths, extraArgs: "--spec-type draft-mtp,ngram-mod" }, {})).toContain(flags);
+  expect(
+    args({ options: { ngram: "ngram-mod", ...lengths }, extraArgs: "--spec-type ngram-simple" }, {}),
+  ).not.toContain("--spec-ngram-mod");
   // typed in the extra arguments: theirs, not added twice
   expect(args({ extraArgs: "--spec-type ngram-simple" }, { mtp: true }).match(/--spec-type/g)).toHaveLength(
     1,

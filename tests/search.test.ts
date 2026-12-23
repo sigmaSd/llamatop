@@ -62,6 +62,14 @@ test("a change: options about speed and memory only, with values they take", asy
     // typed in the run's extra arguments, which win: the try would change nothing
     const typed = { ...run, extraArgs: "--spec-type ngram-simple" };
     expect(() => changed(typed, { mtp: "off" })).toThrow("passes --spec-type itself");
+    // the guess lengths are ngram-mod's: with another kind, the try would change nothing
+    expect(change({ ngram: "ngram-mod", ngramMin: 12, ngramMax: 31 })).toMatchObject({
+      ngramMin: 12,
+      ngramMax: 31,
+    });
+    expect(() => change({ ngramMax: 31 })).toThrow("only ngram-mod uses it");
+    expect(() => change({ ngram: "ngram-simple", ngramMin: 12 })).toThrow("only ngram-mod uses it");
+    expect(change({ ngramMax: null })).toEqual(run.options);
     expect(changed(run, { build: FAKE_SERVER }, builds).binary).toBe(FAKE_SERVER);
   } finally {
     await core.stop();

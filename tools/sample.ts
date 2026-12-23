@@ -168,6 +168,8 @@ export function stage(dir: string) {
         mtp: "on",
         draftMax: 2,
         ngram: "ngram-mod",
+        ngramMin: 12,
+        ngramMax: 31,
         draftSampling: "probabilistic",
       },
       exclusive: true,

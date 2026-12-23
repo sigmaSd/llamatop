@@ -235,6 +235,24 @@ export const OPTIONS: Option[] = [
     group: "Speed",
   },
   {
+    key: "ngramMin",
+    flag: "--spec-ngram-mod-n-min",
+    label: "Shortest guess",
+    help: "ngram-mod only: a repeat that gives fewer words than this isn't tried. Lower: more guesses",
+    kind: "number",
+    placeholder: "48",
+    group: "Speed",
+  },
+  {
+    key: "ngramMax",
+    flag: "--spec-ngram-mod-n-max",
+    label: "Longest guess",
+    help: "ngram-mod only: at most this many words at once. Shorter guesses waste less when one is wrong; long ones suit text copied with few changes",
+    kind: "number",
+    placeholder: "64",
+    group: "Speed",
+  },
+  {
     key: "draftSampling",
     flag: "--spec-draft-sampling",
     label: "Guesses picked",
@@ -498,6 +516,13 @@ export function ownCacheRam(run: Run): boolean {
   return splitArgs(run.extraArgs).some((a) => a === "--cache-ram" || a === "-cram");
 }
 
+/** The run guesses with ngram-mod, the one kind the guess lengths are for: picked, or in a typed --spec-type (which wins). */
+export function usesNgramMod(run: Pick<Run, "options" | "extraArgs">): boolean {
+  const extra = splitArgs(run.extraArgs);
+  const at = extra.lastIndexOf("--spec-type");
+  return at < 0 ? run.options.ngram === "ngram-mod" : (extra[at + 1] ?? "").split(",").includes("ngram-mod");
+}
+
 /** The flags of a run, in the form's order, then the extra ones. */
 export function runArgs(run: Run, can: Can = {}): string[] {
   const args = ["-m", run.model];
@@ -505,15 +530,17 @@ export function runArgs(run: Run, can: Can = {}): string[] {
   if (run.draft) args.push("-md", run.draft);
   for (const l of run.loras) args.push("--lora", l);
   args.push("-a", run.name);
+  const extra = splitArgs(run.extraArgs);
+  const mod = usesNgramMod(run);
   for (const o of OPTIONS) {
     const v = run.options[o.key];
     if (v === undefined || v === "" || v === false) continue;
+    if (!mod && (o.key === "ngramMin" || o.key === "ngramMax")) continue; // kept for when it's picked again
     if (o.kind === "switch") args.push(o.flag);
     else if (o.key === "jinja") args.push(v === "off" ? "--no-jinja" : "--jinja");
     else if (o.key === "mtp" || o.key === "ngram") continue; // below: one --spec-type for both
     else args.push(o.flag, String(v));
   }
-  const extra = splitArgs(run.extraArgs);
   // the draft's context (a draft model's or MTP's), as precise as the model's (llama.cpp's own is f16 whatever the
   // model's)
   const mtp = String(run.options.mtp ?? "auto");
