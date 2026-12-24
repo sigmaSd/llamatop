@@ -275,8 +275,10 @@ async function main() {
       // the scratch folder's path, as a reader's home folder
       await js(`(() => {
         const from = ${JSON.stringify(home)}, to = ${JSON.stringify(SAMPLE_HOME)}, short = ${JSON.stringify(home.replace(process.env.HOME ?? "", "~"))};
+        const own = ${JSON.stringify(state.replace(process.env.HOME ?? "", "~"))}; // llamatop's files, beside the sample's home
         const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-        for (let n; (n = w.nextNode()); ) n.nodeValue = n.nodeValue.replaceAll(from, to).replaceAll(short, "~");
+        for (let n; (n = w.nextNode()); )
+          n.nodeValue = n.nodeValue.replaceAll(from, to).replaceAll(short, "~").replaceAll(own, "~/.config/llamatop/state");
         for (const i of document.querySelectorAll("input, textarea, option")) {
           if (i.value) i.value = i.value.replaceAll(from, to);
           if (i.placeholder) i.placeholder = i.placeholder.replaceAll(from, to).replaceAll(short, "~");
