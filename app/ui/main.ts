@@ -2879,6 +2879,8 @@ function settingsView() {
       ),
     ),
 
+    conversationsSettings(),
+
     cardsSettings(),
 
     h("h2", null, "Look"),
@@ -2904,6 +2906,83 @@ function settingsView() {
       "p",
       { class: "sub" },
       `llamatop ${s.version}. Runs llama.cpp's llama-server; downloads nothing but llama.cpp itself, when you have none.`,
+    ),
+  );
+}
+
+/** Settings → Conversations on disk: llama.cpp's --cache-disk for every run whose build has it (src/runs.ts runArgs). */
+function conversationsSettings() {
+  const s = state!;
+  const { dir, files, size } = s.kept;
+  const on = s.settings.diskCache;
+  const old = s.runs.filter((r) => r.diskCache === false).map((r) => r.name);
+  return h(
+    "div",
+    null,
+    h("h2", null, "Conversations on disk"),
+    h(
+      "div",
+      { class: "card" },
+      sw(
+        "Keep conversations on disk",
+        "A run that stops saves what it has read, so when it starts again a long conversation goes on within seconds instead of being read all over. What you said to your models is then in files on this computer, not encrypted. Takes effect the next time each run starts.",
+        on,
+        "disk-cache",
+        (v) => act(() => post("settings", { diskCache: v })),
+      ),
+      on
+        ? h(
+            "label",
+            { class: "field", style: "max-width: 240px; margin-top: 12px" },
+            h("span", null, "At most (GB)"),
+            h("input", {
+              type: "text",
+              inputmode: "numeric",
+              "data-f": "disk-cache-gb",
+              value: s.settings.diskCacheGB,
+              onchange: (e: Event) =>
+                act(() => post("settings", { diskCacheGB: Number((e.target as HTMLInputElement).value) })),
+            }),
+            h("small", null, "For all runs together. The ones unused for longest are deleted to make room."),
+          )
+        : null,
+      on && old.length
+        ? h(
+            "p",
+            { class: "sub", style: "margin-bottom: 0" },
+            `Not for ${old.length > 3 ? `${old.length} of the runs` : old.join(", ")}: their llama.cpp build can't (it needs --cache-disk).`,
+          )
+        : null,
+      on || files
+        ? h(
+            "div",
+            { class: "row", style: "margin-top: 12px" },
+            h(
+              "span",
+              { class: "grow sub" },
+              files
+                ? `${files} saved, ${GB(size)}, in ${shortPath(dir)}`
+                : `None saved yet. They go in ${shortPath(dir)}`,
+            ),
+            files
+              ? h(
+                  "button",
+                  {
+                    "data-f": "disk-cache-clear",
+                    onclick: () => {
+                      if (
+                        confirm(
+                          "Delete the conversations saved on disk? The apps keep theirs: a model only has to read them again. A loaded run saves its own again when it stops.",
+                        )
+                      )
+                        void act(() => post("conversations-clear", {}), "Deleted");
+                    },
+                  },
+                  "Delete them…",
+                )
+              : null,
+          )
+        : null,
     ),
   );
 }

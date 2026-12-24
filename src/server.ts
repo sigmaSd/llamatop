@@ -67,6 +67,7 @@ function actions(core: Core): Record<string, (b: Record<string, unknown>) => unk
     skill: (b) => core.setSkill(b.on === true),
     "client-remove-provider": (b) => core.removeProvider(client(b.client), str(b.id)),
     settings: (b) => core.setSettings(b),
+    "conversations-clear": () => core.clearConversations(),
     "cards-allow": () => core.allowCards(),
     // not waited for: the window follows the download through the change notices
     "llamacpp-get": () => void core.getLlamaCpp(),

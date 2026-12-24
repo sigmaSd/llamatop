@@ -479,12 +479,14 @@ export function quote(arg: string): string {
 }
 
 /** What llamatop knows besides the run: the model has a layer to guess ahead with, and the build can use it; the
- * memory for saved conversations (--cache-ram, MiB) a run that sets none gets (cacheRamDefault). */
+ * memory for saved conversations (--cache-ram, MiB) a run that sets none gets (cacheRamDefault); where they're kept on
+ * disk, and the most they take there. */
 export interface Can {
   mtp?: boolean;
   /** The draft's --spec-type (from its file's architecture, src/models.ts DRAFT_ARCHS): draft-dflash when unknown. */
   draft?: string;
   cacheRam?: number;
+  disk?: { dir: string; mib: number };
 }
 
 /** The computer's memory left to everything but the run and its cache, in MiB: the desktop, a browser with a few tabs,
@@ -515,6 +517,9 @@ export function ownCacheRam(run: Run): boolean {
   if (run.options.cacheRam !== undefined && run.options.cacheRam !== "") return true;
   return splitArgs(run.extraArgs).some((a) => a === "--cache-ram" || a === "-cram");
 }
+
+/** These arguments name a folder for conversations on disk themselves. */
+export const ownDiskCache = (args: string[]) => args.some((a) => a === "--cache-disk" || a === "-cdisk");
 
 /** The run guesses with ngram-mod, the one kind the guess lengths are for: picked, or in a typed --spec-type (which wins). */
 export function usesNgramMod(run: Pick<Run, "options" | "extraArgs">): boolean {
@@ -566,6 +571,11 @@ export function runArgs(run: Run, can: Can = {}): string[] {
   // the memory for saved conversations: worked out for the run (cacheRamDefault) when it sets none of its own
   if (can.cacheRam !== undefined && !ownCacheRam(run)) args.push("--cache-ram", String(can.cacheRam));
   args.push(...extra);
+  // conversations on disk (Settings), unless the run has its own folder; llama.cpp fills it from the memory for saved
+  // conversations, so a run with none of that has none on disk either
+  const ram = Math.max(args.lastIndexOf("--cache-ram"), args.lastIndexOf("-cram"));
+  if (can.disk && !ownDiskCache(args) && !(ram >= 0 && args[ram + 1] === "0"))
+    args.push("--cache-disk", can.disk.dir, "--cache-disk-max-size", String(can.disk.mib));
   return args;
 }
 

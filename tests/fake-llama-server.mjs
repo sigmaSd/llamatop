@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 // A stand-in for llama-server in the tests: takes the flags llamatop passes (--port, --api-key, -a), says
 // "loading" (503 on /health) for a moment, then answers /v1/chat/completions with the alias it was given and
-// the arguments it got — streamed as server-sent events when asked. FAKE_FAIL=1 makes it quit while loading.
+// the arguments it got — streamed as server-sent events when asked. FAKE_FAIL=1 makes it quit while loading;
+// FAKE_SAVES=6000 makes it take that long to stop, then leave a conversation in its --cache-disk folder.
 
+import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { join } from "node:path";
 
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
   console.log("--spec-type none,ngram-simple   type of speculative decoding"); // no draft-mtp: this build can't
+  console.log("-cdisk, --cache-disk PATH   directory of the disk prompt cache");
   process.exit(0);
 }
 if (args.includes("--list-devices")) {
@@ -111,4 +115,10 @@ createServer((req, res) => {
   });
 }).listen(port, "127.0.0.1");
 
-process.on("SIGTERM", () => process.exit(0));
+process.on("SIGTERM", () => {
+  if (!process.env.FAKE_SAVES) process.exit(0);
+  setTimeout(() => {
+    writeFileSync(join(arg("--cache-disk"), "0123456789abcdef-0123456789abcdef.cache"), "x".repeat(2048));
+    process.exit(0);
+  }, Number(process.env.FAKE_SAVES));
+});

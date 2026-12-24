@@ -2,7 +2,7 @@
 // llama.cpp checkout, where build/bin/llama-server is looked for). Each is asked its version once (per file
 // change): `llama-server --version` prints "version: 1.1.0-dev (build 12823, commit 3ab385146)" and the
 // compiler line, on stderr. Its `--help` says whether it can guess ahead with a model's own layer for it (MTP:
-// `--spec-type draft-mtp`). The cards it can use (`--list-devices`) are asked apart, for the builds runs use, once per
+// `--spec-type draft-mtp`), and whether it can keep conversations on disk (`--cache-disk`). The cards it can use (`--list-devices`) are asked apart, for the builds runs use, once per
 // file change and llamatop start: listing them starts every card's driver, which wakes a sleeping card.
 
 import { spawn } from "node:child_process";
@@ -17,9 +17,14 @@ export interface Binary {
   fromPath: boolean;
   /** It takes --spec-type draft-mtp (a model with the layer for it then writes about twice as fast). */
   mtp: boolean;
+  /** It takes --cache-disk: conversations kept on disk, read back after a restart. */
+  diskCache: boolean;
   /** llamatop downloaded it (src/llamacpp.ts). */
   downloaded?: boolean;
 }
+
+/** What a build says of itself. */
+type About = Pick<Binary, "ok" | "version" | "mtp" | "diskCache">;
 
 export const runnable = (p: string) => {
   try {
@@ -104,21 +109,22 @@ function ask(
   });
 }
 
-async function askVersion(path: string): Promise<{ ok: boolean; version: string; mtp: boolean }> {
+async function askVersion(path: string): Promise<About> {
   const v = await ask(path, ["--version"]);
-  if (v.error) return { ok: false, version: v.error, mtp: false };
+  if (v.error) return { ok: false, version: v.error, mtp: false, diskCache: false };
   const ok = v.code === 0 || /version:/.test(v.out);
   const help = ok ? await ask(path, ["--help"]) : null;
   return {
     ok,
     version: parseVersion(v.out) || `exited with ${v.code}`,
     mtp: !!help && /--spec-type/.test(help.out) && help.out.includes("draft-mtp"),
+    diskCache: !!help && /--cache-disk\b/.test(help.out),
   };
 }
 
 /** Asks each binary its version, remembering the answers by path and modification time. */
 export class Binaries {
-  #known = new Map<string, { mtime: number; ok: boolean; version: string; mtp: boolean }>();
+  #known = new Map<string, About & { mtime: number }>();
   #cards = new Map<string, { mtime: number; cards: Card[] | null }>();
   #asking = new Map<string, Promise<void>>();
 
@@ -127,7 +133,7 @@ export class Binaries {
    * file): as last asked, null when the file isn't there, undefined while it's being asked; `asked` is called once
    * the answer is in. The answers are list()'s own, by path and modification time.
    */
-  about(path: string, asked: () => void): { ok: boolean; version: string; mtp: boolean } | null | undefined {
+  about(path: string, asked: () => void): About | null | undefined {
     let mtime = -1;
     try {
       mtime = statSync(path).mtimeMs;
@@ -146,6 +152,11 @@ export class Binaries {
       this.#asking.set(key, job);
     }
     return undefined;
+  }
+
+  /** Resolves once `path` has answered what about() asked it. */
+  async asked(path: string) {
+    await this.#asking.get(`version:${path}`);
   }
 
   /**
@@ -182,7 +193,7 @@ export class Binaries {
       try {
         mtime = statSync(path).mtimeMs;
       } catch {
-        out.push({ path, version: "not found", ok: false, fromPath: false, mtp: false });
+        out.push({ path, version: "not found", ok: false, fromPath: false, mtp: false, diskCache: false });
         continue;
       }
       let k = this.#known.get(path);
@@ -190,7 +201,8 @@ export class Binaries {
         k = { mtime, ...(await askVersion(path)) };
         this.#known.set(path, k);
       }
-      out.push({ path, version: k.version, ok: k.ok, fromPath: path === found, mtp: k.mtp });
+      const { mtime: _, ...about } = k;
+      out.push({ path, ...about, fromPath: path === found });
     }
     return out;
   }

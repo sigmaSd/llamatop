@@ -10,7 +10,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { type Can, type Run, runArgs, serverArgs } from "./runs.ts";
+import { type Can, type Run, ownDiskCache, runArgs, serverArgs } from "./runs.ts";
 
 /**
  * Where a running server put things, as its log says (llama.cpp prints these at -lv 4): layers on the cards, and the
@@ -258,8 +258,9 @@ export class Processes {
       startedAt: Date.now(),
       readyAt: 0,
       error: "",
-      // the memory for saved conversations llamatop worked out follows the computer's memory, not the run: left out
-      launched: launchKey(binary, runArgs(run, { ...can, cacheRam: undefined }), run.env),
+      // the memory for saved conversations llamatop worked out follows the computer's memory, and their folder on disk
+      // Settings, not the run: left out
+      launched: launchKey(binary, runArgs(run, { ...can, cacheRam: undefined, disk: undefined }), run.env),
       speed: { prompt: 0, predicted: 0, busy: 0 },
       totals: noTotals(),
       last: null,
@@ -325,7 +326,8 @@ export class Processes {
     return proc.info;
   }
 
-  /** Stop a run: asked nicely, then killed after 5 seconds. */
+  /** Stop a run: asked nicely, then killed after 5 seconds, or a minute when it writes its conversations to disk first
+   * (gigabytes, at most: a killed one leaves them half written). */
   async stop(runId: string) {
     const p = this.#procs.get(runId);
     if (!p || p.info.phase === "stopped" || p.info.phase === "failed") return;
@@ -334,7 +336,7 @@ export class Processes {
     p.info.phase = "stopping";
     this.#changed();
     p.child.kill("SIGTERM");
-    const killer = setTimeout(() => p.child.kill("SIGKILL"), 5000);
+    const killer = setTimeout(() => p.child.kill("SIGKILL"), ownDiskCache(p.child.spawnargs) ? 60_000 : 5000);
     await p.exited;
     clearTimeout(killer);
   }

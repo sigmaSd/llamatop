@@ -12,10 +12,20 @@
 //   agent.curl      what an agent's curl needs to ask llamatop, once its skill is installed (src/skill.ts)
 //   awake.json      the graphics cards kept awake, to put them back after a crash (src/awake.ts)
 //   llama.cpp/      the llama.cpp build llamatop downloaded, if it did (src/llamacpp.ts)
+//   conversations/  what the runs have read, kept by llama.cpp from one start to the next (Settings' diskCache)
 // And, as runs change, llamatop's own provider in pi's and opencode's configs (syncClients).
 
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { arch, cpus, freemem, homedir, release, totalmem, version } from "node:os";
 import { dirname, join } from "node:path";
 import { Awake } from "./awake.ts";
@@ -125,6 +135,10 @@ export interface Settings {
   oneRun: boolean;
   /** Minutes a run started on request may sit unused before it's stopped (0: never); the next request starts it again. */
   unloadAfter: number;
+  /** Keep the runs' conversations on disk (--cache-disk): a run started again goes on without reading them again. */
+  diskCache: boolean;
+  /** The most they take there, all runs together, in GB (GiB); the ones unused for longest go first. */
+  diskCacheGB: number;
 }
 
 export interface Shell {
@@ -156,6 +170,9 @@ const defaults = (): Settings => ({
   // a loaded model keeps its card awake (and held awake, with keepCardsAwake): stopping an unused one lets the card
   // power down, which also clears a card stuck at full power with nothing to do (amdgpu, RX 7600 XT)
   unloadAfter: 15,
+  // off: it writes what's said to the models to the disk, gigabytes of it, and llama.cpp calls it experimental
+  diskCache: false,
+  diskCacheGB: 4,
 });
 
 /** The id a speech model has in /v1/models: its file's name without .gguf. */
@@ -324,6 +341,7 @@ export class Core {
     this.#speeds = readJson(join(dir, "speeds.json"), {});
     this.#benches = readJson(join(dir, "bench.json"), {});
     this.#llamaDir = join(dir, "llama.cpp");
+    this.#conversations = join(dir, "conversations");
     this.awake = new Awake(join(dir, "awake.json"));
     this.processes = new Processes(join(dir, "pids.json"), () => {
       this.#holdCards();
@@ -394,6 +412,8 @@ export class Core {
   /** Download llama.cpp by itself when no working build is found (the app does; tests and tools/dev.ts don't). */
   autoGetLlamaCpp = false;
   readonly #llamaDir: string;
+  /** Where runs keep their conversations (Settings' diskCache). */
+  readonly #conversations: string;
   #latest: llamacpp.Build | null = null;
   #getting: AbortController | null = null;
   llamaJob: llamacpp.Progress | null = null;
@@ -848,7 +868,23 @@ export class Core {
         ? others
         : others.filter((p) => this.runs.find((r) => r.id === p.runId)?.exclusive);
     await Promise.all(toStop.map((p) => this.processes.stop(p.runId)));
-    const can: Can = { ...this.can(run), cacheRam: await this.#cacheRamAtStart(run) };
+    // right after a launch its build may not have said yet what it can do
+    if (this.#build(run) === undefined) await this.#builds.asked(this.binaryFor(run));
+    const can: Can = {
+      ...this.can(run),
+      cacheRam: await this.#cacheRamAtStart(run),
+      // not while measuring: a prompt read back from the disk isn't the card's speed, and the test's texts aren't worth keeping
+      disk: this.bench ? undefined : this.#diskFor(run),
+    };
+    if (can.disk) {
+      try {
+        // only this account's: llama.cpp writes the files readable by all
+        mkdirSync(can.disk.dir, { recursive: true, mode: 0o700 });
+      } catch (e) {
+        console.error(`Conversations on disk: ${(e as Error).message}`);
+        can.disk = undefined; // llama-server wouldn't start without the folder
+      }
+    }
     try {
       return await this.processes.start(run, this.binaryFor(run), { can });
     } catch (e) {
@@ -857,7 +893,7 @@ export class Core {
         this.#noMtp.add(run.model);
         try {
           return await this.processes.start(run, this.binaryFor(run), {
-            can: { ...this.can(run), cacheRam: can.cacheRam },
+            can: { ...this.can(run), cacheRam: can.cacheRam, disk: can.disk },
           });
         } catch (e2) {
           throw new UserError((e2 as Error).message);
@@ -886,6 +922,37 @@ export class Core {
       // a draft file of an architecture llama.cpp knows as one (DFlash, EAGLE-3), or a small model of the same family
       ...(run.draft ? { draft: DRAFT_ARCHS[this.model(run.draft)?.arch ?? ""] ?? "draft-simple" } : {}),
     };
+  }
+
+  /** Where the run keeps its conversations on disk, when Settings says so and its build can. */
+  #diskFor(run: Run): Can["disk"] {
+    if (!this.settings.diskCache || !this.#build(run)?.diskCache) return undefined;
+    return { dir: this.#conversations, mib: this.settings.diskCacheGB * 1024 };
+  }
+
+  /** The conversations kept on disk: their files (named by llama.cpp), and how much they take in bytes. */
+  #kept(): { files: string[]; size: number } {
+    const files: string[] = [];
+    let size = 0;
+    try {
+      for (const f of readdirSync(this.#conversations)) {
+        if (!/^[0-9a-f]+-[0-9a-f]+\.cache$/.test(f)) continue;
+        const path = join(this.#conversations, f);
+        const st = statSync(path, { throwIfNoEntry: false });
+        if (!st) continue; // a server made room since
+        files.push(path);
+        size += st.size;
+      }
+    } catch {
+      // no folder yet: none kept
+    }
+    return { files, size };
+  }
+
+  /** Delete the conversations kept on disk (a loaded run still has its own in memory, and saves them as it stops). */
+  clearConversations() {
+    for (const f of this.#kept().files) rmSync(f, { force: true });
+    this.changed();
   }
 
   /**
@@ -1081,9 +1148,12 @@ export class Core {
       this.bench = null;
       this.#benchStop = null;
       this.#lastUsed.set(run.name, Date.now()); // the idle timer starts from here
-      if (!live.some((p) => p.runId === run.id)) await this.processes.stop(run.id);
+      const was = live.some((p) => p.runId === run.id);
+      // it was measured without its conversations on disk: with them again if it stays up
+      const again = was && !!this.#diskFor(run);
+      if (!was || again) await this.processes.stop(run.id);
       for (const p of live) {
-        if (p.runId === run.id || !this.runs.some((r) => r.id === p.runId)) continue;
+        if ((p.runId === run.id && !again) || !this.runs.some((r) => r.id === p.runId)) continue;
         void this.startRun(p.runId).catch(() => {}); // its page says what went wrong
       }
       this.changed();
@@ -1561,6 +1631,12 @@ export class Core {
       if (!Number.isInteger(n) || n < 0) throw new UserError("Minutes are a whole number, 0 for never");
       s.unloadAfter = n;
     }
+    if ("diskCache" in patch) s.diskCache = patch.diskCache === true; // read as a run starts
+    if ("diskCacheGB" in patch) {
+      const n = Number(patch.diskCacheGB);
+      if (!Number.isInteger(n) || n < 1) throw new UserError("The limit is a whole number of GB, 1 or more");
+      s.diskCacheGB = n;
+    }
     if ("keepCardsAwake" in patch) {
       s.keepCardsAwake = patch.keepCardsAwake === true;
       this.#holdCards();
@@ -1651,6 +1727,8 @@ export class Core {
           : null;
       })(),
       settings: this.settings,
+      /** The conversations kept on disk, whether they still are or not. */
+      kept: (({ files, size }) => ({ dir: this.#conversations, files: files.length, size }))(this.#kept()),
       cards: {
         list: this.awake.cards(),
         holding: this.awake.holding,
@@ -1695,7 +1773,13 @@ export class Core {
         return {
           ...run,
           missing: !m,
-          command: commandLine(run, this.binaryFor(run), { ...this.can(run), cacheRam: cacheRam?.mib }),
+          command: commandLine(run, this.binaryFor(run), {
+            ...this.can(run),
+            cacheRam: cacheRam?.mib,
+            disk: this.#diskFor(run),
+          }),
+          // whether its build can keep conversations on disk (undefined: being asked)
+          diskCache: this.#build(run)?.diskCache,
           cacheRam,
           mtp: this.can(run).mtp === true,
           // whether its build has said what it can do yet (a build not in Settings is asked as it's first shown)

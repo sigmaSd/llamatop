@@ -190,8 +190,19 @@ export function stage(dir: string) {
   writeFileSync(join(state, "runs.json"), JSON.stringify(runs, null, 2));
   writeFileSync(
     join(state, "settings.json"),
-    JSON.stringify({ binaries: [join(home, "llama.cpp")], gatewayPort: 9951, keepCardsAwake: true }, null, 2),
+    JSON.stringify(
+      { binaries: [join(home, "llama.cpp")], gatewayPort: 9951, keepCardsAwake: true, diskCache: true },
+      null,
+      2,
+    ),
   );
+  // conversations kept on disk: files of a real size that take no room (sparse)
+  mkdirSync(join(state, "conversations"), { recursive: true });
+  for (const [i, mib] of [462, 652, 245].entries()) {
+    const file = join(state, "conversations", `d593d4852cb61fb1-${String(i).repeat(32)}.cache`);
+    writeFileSync(file, "");
+    truncateSync(file, mib * 2 ** 20);
+  }
   // pi and opencode, as if installed: llamatop writes its provider into their configs (in this home)
   mkdirSync(join(home, ".pi", "agent"), { recursive: true });
   mkdirSync(join(home, ".config", "opencode"), { recursive: true });

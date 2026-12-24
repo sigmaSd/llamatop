@@ -8,6 +8,7 @@ import { createServer } from "node:http";
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
   console.log("--spec-type none,draft-simple,draft-mtp,ngram-simple   type of speculative decoding");
+  console.log("-cdisk, --cache-disk PATH   directory of the disk prompt cache");
   process.exit(0);
 }
 if (args.includes("--list-devices")) {

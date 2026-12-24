@@ -2,7 +2,7 @@
 // requests routed by "model", streams passed through, the exclusive rule, and every process stopped at the end.
 
 import { FAKE_SERVER, fakeModel, scratch } from "./_env.ts";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, test } from "vite-plus/test";
 import { Core } from "../src/core.ts";
@@ -600,3 +600,65 @@ test("gateway: speech to text takes a multipart recording and answers with its w
     await gw.close();
   }
 });
+
+spawns(
+  "gateway: conversations are kept on disk once Settings says so, but not while measuring, and a run gets the time to save them",
+  async () => {
+    const { core, alpha, ask, dir } = await setup("gw-disk");
+    const kept = join(dir, "state", "conversations");
+    const command = () => core.log(alpha.id, 0).lines[0];
+    try {
+      expect(core.settings.diskCache).toBe(false); // it writes what's said to the disk: asked for, never by itself
+      expect((await ask({ model: alpha.name })).status).toBe(200);
+      expect(command()).not.toContain("--cache-disk");
+      expect(existsSync(kept)).toBe(false);
+
+      await core.setSettings({ diskCache: true, diskCacheGB: 2 });
+      await expect(core.setSettings({ diskCacheGB: 0.5 })).rejects.toThrow(/whole number of GB/);
+      const status = () => core.state().runs.find((r) => r.id === alpha.id)!;
+      expect(status().status?.changed).toBe(false); // the run's own settings, and its measured speed, are the same
+      expect(status().command).toContain(`--cache-disk ${kept} --cache-disk-max-size 2048`);
+      await core.stopRun(alpha.id);
+      core.updateRun(alpha.id, { env: { FAKE_SAVES: "5500" } });
+      expect((await ask({ model: alpha.name })).status).toBe(200);
+      expect(command()).toContain(`--cache-disk ${kept} --cache-disk-max-size 2048`);
+      expect(statSync(kept).mode & 0o777).toBe(0o700);
+
+      // longer than the 5 seconds a server gets to stop otherwise
+      await core.stopRun(alpha.id);
+      expect(core.state().kept).toEqual({ dir: kept, files: 1, size: 2048 });
+      writeFileSync(join(kept, "notes.txt"), "not llama.cpp's");
+      core.clearConversations();
+      expect(readdirSync(kept)).toEqual(["notes.txt"]);
+      expect(core.state().kept.files).toBe(0);
+    } finally {
+      core.updateRun(alpha.id, { env: {} });
+      await core.stop();
+    }
+  },
+  20_000,
+);
+
+spawns(
+  "gateway: a run up when it's measured is measured without the disk, then up with it again",
+  async () => {
+    const { core, alpha } = await setup("gw-disk-bench");
+    const seen: string[] = [];
+    const start = core.processes.start.bind(core.processes);
+    core.processes.start = async (...a) => {
+      seen.push(a[2]?.can?.disk ? "disk" : "none");
+      return start(...a);
+    };
+    try {
+      await core.setSettings({ diskCache: true });
+      await core.startRun(alpha.id);
+      await core.benchRun(alpha.id);
+      await core.startRun(alpha.id); // waits for the start under way
+      expect(seen.slice(0, 3)).toEqual(["disk", "none", "disk"]);
+      expect(core.processes.get(alpha.id)?.phase).toBe("ready");
+    } finally {
+      await core.stop();
+    }
+  },
+  20_000,
+);

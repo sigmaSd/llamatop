@@ -46,6 +46,8 @@ shared with llamatop.
   the run. llamatop writes only its own `llamatop` provider into `~/.pi/agent/models.json` or
   `~/.config/opencode/opencode.json`; the rest of the file stays as it was, and the file from before llamatop
   first changed it is kept as `<file>.llamatop-backup`.
+- **Long conversations without the wait**: turn on **Keep conversations on disk** (Settings) and a run started again
+  goes on where it was instead of reading everything again.
 - **Graphics cards kept awake while a model runs** (Linux): a card that powers down when idle first copies the
   model it holds into the computer's memory, and back on the next request: a slow answer, and when memory is
   short, programs killed to make room. Allowing it once adds a udev rule; llamatop shows the script before it

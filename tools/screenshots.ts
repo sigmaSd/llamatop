@@ -96,6 +96,20 @@ const SHOTS: Shot[] = [
     block: "center",
   },
   {
+    name: "conversations-dark",
+    view: { kind: "settings" },
+    theme: "dark",
+    scrollTo: '[data-f="disk-cache"]',
+    block: "center",
+  },
+  {
+    name: "conversations-light",
+    view: { kind: "settings" },
+    theme: "light",
+    scrollTo: '[data-f="disk-cache"]',
+    block: "center",
+  },
+  {
     name: "skill-dark",
     view: { kind: "settings" },
     theme: "dark",

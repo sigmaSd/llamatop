@@ -207,3 +207,22 @@ test("runs: the figure worked out is passed unless the run sets its own, in the 
   expect(cleanOptions({ cacheRam: "" })).toEqual({});
   expect(cleanOptions({ cacheRam: "0" })).toEqual({ cacheRam: 0 });
 });
+
+test("runs: conversations on disk go in Settings' folder, unless the run has its own or keeps none in memory", () => {
+  const disk = { dir: "/state/conversations", mib: 4096 };
+  const args = (over: Partial<Run>, can = {}) =>
+    runArgs(run(over), { disk, cacheRam: 1580, ...can }).join(" ");
+  expect(args({})).toMatch(
+    /--cache-ram 1580 --cache-disk \/state\/conversations --cache-disk-max-size 4096$/,
+  );
+  expect(runArgs(run(), { cacheRam: 1580 }).join(" ")).not.toContain("--cache-disk");
+  expect(args({ extraArgs: "-cdisk /mine" })).not.toContain("--cache-disk");
+  expect(args({ extraArgs: "--cache-disk /mine" }).match(/--cache-disk \S+/g)).toEqual([
+    "--cache-disk /mine",
+  ]);
+  // llama.cpp ignores it without the memory cache, with a warning
+  expect(args({}, { cacheRam: 0 })).not.toContain("--cache-disk");
+  expect(args({ options: { cacheRam: 0 } })).not.toContain("--cache-disk");
+  expect(args({ extraArgs: "-cram 0" })).not.toContain("--cache-disk");
+  expect(args({ options: { cacheRam: 0 }, extraArgs: "-cram 512" })).toContain("--cache-disk /state");
+});
