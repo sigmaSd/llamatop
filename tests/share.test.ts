@@ -299,19 +299,23 @@ test("a build in no checkout is llama.cpp's own only when its commit is in maste
   expect(await inLlamaCpp("d2413cefa", down)).toBe(false);
 });
 
-test("the ROCm a server uses: its own version file, else its HIP library's; none on another backend", async () => {
-  const dir = scratch("rocm");
-  mkdirSync(join(dir, ".info"));
-  mkdirSync(join(dir, "lib"));
-  const maps = join(dir, "maps");
-  writeFileSync(maps, `7f00-7f01 r-xp 0 00:1f 1 ${dir}/lib/libamdhip64.so.7.17.26434-0000000\n`);
-  expect(await runtimeOf(1, maps)).toBe("HIP 7.17");
-  writeFileSync(join(dir, ".info", "version"), "10.2.0-81\n");
-  expect(await runtimeOf(1, maps)).toBe("ROCm 10.2.0");
-  writeFileSync(maps, "7f00-7f01 r-xp 0 00:1f 1 /usr/lib64/libvulkan.so.1\n");
-  expect(await runtimeOf(1, maps)).toBeUndefined();
-  expect(await runtimeOf(1, join(dir, "nothing"))).toBeUndefined();
-});
+// read from /proc: Linux only
+test.skipIf(process.platform === "win32")(
+  "the ROCm a server uses: its own version file, else its HIP library's; none on another backend",
+  async () => {
+    const dir = scratch("rocm");
+    mkdirSync(join(dir, ".info"));
+    mkdirSync(join(dir, "lib"));
+    const maps = join(dir, "maps");
+    writeFileSync(maps, `7f00-7f01 r-xp 0 00:1f 1 ${dir}/lib/libamdhip64.so.7.17.26434-0000000\n`);
+    expect(await runtimeOf(1, maps)).toBe("HIP 7.17");
+    writeFileSync(join(dir, ".info", "version"), "10.2.0-81\n");
+    expect(await runtimeOf(1, maps)).toBe("ROCm 10.2.0");
+    writeFileSync(maps, "7f00-7f01 r-xp 0 00:1f 1 /usr/lib64/libvulkan.so.1\n");
+    expect(await runtimeOf(1, maps)).toBeUndefined();
+    expect(await runtimeOf(1, join(dir, "nothing"))).toBeUndefined();
+  },
+);
 
 test("what else the computer was doing: the processor's use while the server had nothing to do", async () => {
   // one processor of two busy each time it's looked at
