@@ -1,38 +1,39 @@
 // The test a run is measured with: three things people do with a model, always the same, so two runs compare
 // wherever they were measured. Its answers are thrown away; only llama.cpp's own timings are kept.
-//   read    a long prompt (about 5 000 tokens of code), as a coding agent sends
-//   write   an answer about that code, up to 512 tokens
+//   read    a long prompt (about 10 000 tokens of code), as a coding agent sends
+//   write   answers about that code, up to 512 tokens each, in one conversation: its writing has all of it behind it,
+//           as an agent's has, and some engines slow down there
 //   edit    two files of about 70 lines, each written back with a small change: where guessing from repeats (ngram-mod)
 //           shows
 // Nothing is asked twice: ngram-mod remembers what it wrote for as long as the server runs, so the same file asked again
 // is a copy of its first answer, not a rewriting (test 1 did that: Muse Glimmer, 94 tok/s the first time, 150 the second).
-// The sampling is the test's, whatever the run sets, since it changes how many of the guessed words are right: the answer
+// The sampling is the test's, whatever the run sets, since it changes how many of the guessed words are right: the answers
 // with llama.cpp's usual one (at temperature 0 a drafter looked half again as fast as it is in use: Muse Glimmer with
 // DFlash, 45 tok/s for 35), the file with the likeliest word each time, as edits need. As little thinking as the model
-// allows. Reading and writing are done twice, a third time when the two differ by more than a tenth, and the middle one
-// counts; of the two files, their words over their time.
+// allows. The prompt is read once. Two questions about it, a third when the two answers' speeds differ by more than a
+// tenth, and the middle one counts; of the two files, their words over their time.
 //
-// The texts (bench-texts.json) are copies of three of llamatop's own files as they were in December 2026. They, the
+// The texts (bench-texts.json) are copies of four of llamatop's own files as they were in December 2026. They, the
 // questions and the limits are the test: change any and TEST goes up, since the figures no longer compare.
 
 import texts from "./bench-texts.json" with { type: "json" };
 import type { Watch } from "./busy.ts";
 import type { SharedRun } from "./record.ts";
 
-export const TEST = 2;
+export const TEST = 3;
 
-/** The context the test needs: its longest prompt and answer, for any tokenizer. */
-export const CONTEXT = 8192;
+/** The context the test needs: its prompt, its questions and their answers, for any tokenizer. */
+export const CONTEXT = 14_336;
 
-const CODE = `You are a coding agent. This is a file of the project:\n\n\`\`\`ts\n${texts.read}\`\`\``;
-const ANSWERS = [
-  "Explain in detail what this file does, part by part, and what could go wrong in each part.",
-  "Review this file as a careful colleague would: what's fragile, what's unclear, and what you would change first, with your reasons.",
-  "Describe, step by step, what happens from the moment a run is started until it's stopped, for someone new to the project.",
-].map((content) => [
-  { role: "system", content: CODE },
-  { role: "user", content },
-]);
+const CODE = {
+  role: "system",
+  content: `You are a coding agent. These are two files of the project.\n\nsrc/processes.ts:\n\n\`\`\`ts\n${texts.read}\`\`\`\n\nsrc/record.ts:\n\n\`\`\`ts\n${texts.read2}\`\`\``,
+};
+const QUESTIONS = [
+  "Explain in detail what src/processes.ts does, part by part, and what could go wrong in each part.",
+  "Now review src/record.ts as a careful colleague would: what's fragile, what's unclear, and what you would change first, with your reasons.",
+  "Describe, step by step, what happens in src/processes.ts from the moment a run is started until it's stopped, for someone new to the project.",
+];
 const edit = (path: string, text: string, change: string) => [
   { role: "system", content: `You are a coding agent. This is ${path}:\n\n\`\`\`ts\n${text}\`\`\`` },
   {
@@ -96,14 +97,19 @@ interface Timings {
   draft_n_accepted?: number;
 }
 
-/** One request, streamed (a long read says how far it is, so the connection isn't taken for dead); its timings. */
+/** An answer's timings, and its words. */
+type Answer = Required<Timings> & { text: string };
+
+/** One request, streamed (a long read says how far it is, so the connection isn't taken for dead): its timings, and what
+ * the model wrote. `goesOn`: what the server has read of the conversation isn't read again. */
 async function ask(
   server: { port: number; key: string },
   messages: unknown[],
   most: number,
   sampling: Record<string, number>,
   options: BenchOptions,
-): Promise<Required<Timings>> {
+  goesOn = false,
+): Promise<Answer> {
   const r = await fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${server.key}` },
@@ -112,7 +118,7 @@ async function ask(
       max_tokens: most,
       t_max_predict_ms: LONGEST_MS,
       ...sampling,
-      cache_prompt: false,
+      cache_prompt: goesOn,
       stream: true,
       return_progress: true,
       ...(Object.keys(options.template ?? {}).length ? { chat_template_kwargs: options.template } : {}),
@@ -121,6 +127,8 @@ async function ask(
   });
   if (!r.ok || !r.body) throw new Error(`the server answered ${r.status}: ${(await r.text()).slice(0, 200)}`);
   let timings: Timings | undefined;
+  let said = "";
+  let thought = "";
   let rest = "";
   const decoder = new TextDecoder();
   for await (const chunk of r.body) {
@@ -129,14 +137,21 @@ async function ask(
     rest = lines.pop() ?? "";
     for (const line of lines) {
       if (!line.startsWith("data: {")) continue;
-      const e = JSON.parse(line.slice(6)) as { timings?: Timings; error?: { message?: string } };
+      const e = JSON.parse(line.slice(6)) as {
+        timings?: Timings;
+        error?: { message?: string };
+        choices?: { delta?: { content?: string | null; reasoning_content?: string | null } }[];
+      };
       if (e.error) throw new Error(e.error.message ?? "the server failed");
       if (e.timings) timings = e.timings;
+      said += e.choices?.[0]?.delta?.content ?? "";
+      thought += e.choices?.[0]?.delta?.reasoning_content ?? "";
     }
   }
   if (!timings?.predicted_n || !timings.predicted_ms || !timings.prompt_n || !timings.prompt_ms)
     throw new Error("this llama.cpp build doesn't say how long its answers take");
-  return { draft_n: 0, draft_n_accepted: 0, ...timings } as Required<Timings>;
+  // one that thinks whatever it's told may not have come to its answer: the conversation goes on from its thoughts
+  return { draft_n: 0, draft_n_accepted: 0, ...timings, text: said || thought } as Answer;
 }
 
 const speed = (tokens: number, ms: number) => (tokens * 1000) / ms;
@@ -150,13 +165,13 @@ export function median(values: number[]): number {
   return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
 }
 
-/** Measure a running server. Throws when it can't be: stopped (`signal`), too little context, an answer cut short. */
-function enough(t: Required<Timings>) {
+function enough(t: Answer) {
   if (t.predicted_n < 32)
     throw new Error(`the model wrote only ${t.predicted_n} words of an answer: too few to measure`);
   return t;
 }
 
+/** Measure a running server. Throws when it can't be: stopped (`signal`), too little context, an answer cut short. */
 export async function measure(
   server: { port: number; key: string },
   options: BenchOptions = {},
@@ -167,42 +182,48 @@ export async function measure(
   // not counted: the first answer of a server also prepares the card
   say(1, "Warming up");
   await ask(server, [{ role: "user", content: "Say hi." }], 16, LIKELIEST, options);
-  const counted = async (messages: unknown[], most: number, sampling: Record<string, number>) => {
+  const counted = async (
+    messages: unknown[],
+    most: number,
+    sampling: Record<string, number>,
+    goesOn = false,
+  ) => {
     await options.watch?.before();
     try {
-      return enough(await ask(server, messages, most, sampling, options));
+      return enough(await ask(server, messages, most, sampling, options, goesOn));
     } finally {
       await options.watch?.after();
     }
   };
 
-  const answers: Required<Timings>[] = [];
+  const talk: { role: string; content: string }[] = [CODE];
+  const answers: Answer[] = [];
   const answer = async (step: number, what: string) => {
     say(step, what);
     const n = answers.length;
-    const t = await counted(ANSWERS[n], 512, { ...USUAL, seed: n + 1 });
+    talk.push({ role: "user", content: QUESTIONS[n] });
+    const t = await counted(talk, 512, { ...USUAL, seed: n + 1 }, n > 0);
+    talk.push({ role: "assistant", content: t.text });
     answers.push(t);
     return speed(t.predicted_n, t.predicted_ms);
   };
   const a = await answer(2, "Reading code and explaining it");
-  const b = await answer(3, "Reading it again, and reviewing it");
-  if (Math.abs(a - b) > 0.1 * Math.min(a, b)) await answer(3, "Reading it once more (the first two differ)");
+  const b = await answer(3, "Going on: reviewing it");
+  if (Math.abs(a - b) > 0.1 * Math.min(a, b)) await answer(3, "One more question (the first two differ)");
 
-  const files: Required<Timings>[] = [];
+  const files: Answer[] = [];
   for (const [i, messages] of EDITS.entries()) {
     say(4 + i, i ? "Writing another file back with a change" : "Writing a file back with a change");
     files.push(await counted(messages, 2000, { ...LIKELIEST, seed: 1 }));
   }
-  const sum = (
-    all: Required<Timings>[],
-    key: "predicted_n" | "predicted_ms" | "draft_n" | "draft_n_accepted",
-  ) => all.reduce((n, t) => n + t[key], 0);
-  const kept = (all: Required<Timings>[]) =>
+  const sum = (all: Answer[], key: "predicted_n" | "predicted_ms" | "draft_n" | "draft_n_accepted") =>
+    all.reduce((n, t) => n + t[key], 0);
+  const kept = (all: Answer[]) =>
     sum(all, "draft_n") ? Math.round((sum(all, "draft_n_accepted") / sum(all, "draft_n")) * 100) : null;
   return {
     read: {
       tokens: answers[0].prompt_n,
-      tps: tidy(median(answers.map((t) => speed(t.prompt_n, t.prompt_ms)))),
+      tps: tidy(speed(answers[0].prompt_n, answers[0].prompt_ms)),
     },
     write: {
       tokens: Math.round(median(answers.map((t) => t.predicted_n))),

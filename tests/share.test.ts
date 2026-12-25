@@ -225,19 +225,22 @@ test("a vision model on a card of its own: said without the card's name here, an
   expect(visionApart([])).toBe("none");
 });
 
-test("the test: nothing is asked twice, since a server may copy what it wrote before; the two count together", async () => {
+test("the test: one conversation about the code, read once; then two files; nothing is asked twice", async () => {
   const asked: string[] = [];
   const questions: string[] = [];
+  const talks: { messages: { role: string; content: string }[]; cached: boolean }[] = [];
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const part of req) body += part;
-    const { messages, max_tokens } = JSON.parse(body);
+    const { messages, max_tokens, cache_prompt } = JSON.parse(body);
     const file = max_tokens > 1000;
     if (file) asked.push(JSON.stringify(messages));
     else questions.push(JSON.stringify(messages));
+    if (!file) talks.push({ messages, cached: cache_prompt });
     // the second file: three times the words, in the same time
     const timings = {
-      prompt_n: 1000,
+      // a follow-up reads only what's new, slower: it doesn't count
+      prompt_n: cache_prompt ? 40 : 1000,
       prompt_ms: 1000,
       predicted_n: file ? 300 * (asked.length * 2 - 1) : 100,
       // the first answer's slower: a third one is asked, and the middle one counts
@@ -245,7 +248,13 @@ test("the test: nothing is asked twice, since a server may copy what it wrote be
       draft_n: 200,
       draft_n_accepted: file ? 100 * asked.length : 50,
     };
-    res.end(`data: ${JSON.stringify({ choices: [], timings })}\n\n`);
+    const delta = (d: object) => `data: ${JSON.stringify({ choices: [{ delta: d }] })}\n\n`;
+    // the second answer is all thinking
+    const words =
+      questions.length === 3 ? { reasoning_content: "Hmm" } : { content: `Answer ${questions.length}` };
+    res.end(
+      `${delta({ role: "assistant", content: null })}${delta(words)}data: ${JSON.stringify({ choices: [], timings })}\n\n`,
+    );
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   try {
@@ -254,6 +263,19 @@ test("the test: nothing is asked twice, since a server may copy what it wrote be
     expect(new Set(asked).size).toBe(2);
     expect(questions.length).toBe(4); // "Say hi." first
     expect(new Set(questions).size).toBe(4);
+    expect(talks.map((t) => t.cached)).toEqual([false, false, true, true]);
+    expect(talks[3].messages.map((m) => m.role)).toEqual([
+      "system",
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+      "user",
+    ]);
+    expect(talks[3].messages.filter((m) => m.role === "assistant").map((m) => m.content)).toEqual([
+      "Answer 2",
+      "Hmm",
+    ]);
     expect(results).toEqual({
       read: { tokens: 1000, tps: 1000 },
       write: { tokens: 100, tps: 50, kept: 25 },
@@ -446,7 +468,7 @@ spawns(
     const { c, a, b } = await core("measure");
     try {
       await c.startRun(b.id);
-      c.updateRun(a.id, { options: { ctx: 8192, ngram: "ngram-simple" }, extraArgs: "--foo /home/me/x" });
+      c.updateRun(a.id, { options: { ctx: 14336, ngram: "ngram-simple" }, extraArgs: "--foo /home/me/x" });
       const steps = new Set<string>();
       c.onChange(() => c.bench && steps.add(c.bench.what));
       const work = c.benchRun(a.id);
@@ -469,7 +491,7 @@ spawns(
         write: { tokens: 400, tps: 40, kept: 60 },
         edit: { tokens: 400, tps: 40, kept: 60 },
       });
-      expect(r.flags).toEqual({ "-c": "8192", "--spec-type": "ngram-simple" });
+      expect(r.flags).toEqual({ "-c": "14336", "--spec-type": "ngram-simple" });
       expect(r.leftOut).toEqual(["--foo"]);
       expect(r.app).toBe("1.2.3");
       expect(r.build).toMatchObject({ number: 4242, commit: "abcdef1" });
@@ -486,7 +508,7 @@ spawns(
       const made = await c.useShared("0123456789ab", async () => sent);
       const run = c.run(made.id);
       expect(run.model).toBe(a.model);
-      expect(run.options).toEqual({ ctx: 8192, ngram: "ngram-simple", mtp: "off" });
+      expect(run.options).toEqual({ ctx: 14336, ngram: "ngram-simple", mtp: "off" });
       expect(made.notes.join()).toContain("--foo");
       // without the file: which one, and where from
       const lost = { ...sent, model: { ...sent.model, file: "c.gguf", hash: "f".repeat(16) } };
@@ -524,8 +546,8 @@ spawns(
     const { c, a } = await core("measure-cancel");
     try {
       c.updateRun(a.id, { options: { ctx: 4096 } });
-      await expect(c.beginBench(a.id)).rejects.toThrow("needs 8192 tokens of context");
-      c.updateRun(a.id, { options: { ctx: 8192 }, env: { FAKE_SLOW: "5000" } });
+      await expect(c.beginBench(a.id)).rejects.toThrow("needs 14336 tokens of context");
+      c.updateRun(a.id, { options: { ctx: 14336 }, env: { FAKE_SLOW: "5000" } });
       await c.beginBench(a.id);
       while (c.bench?.step !== 1) await new Promise((r) => setTimeout(r, 20));
       c.cancelBench();

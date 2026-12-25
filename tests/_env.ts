@@ -43,7 +43,7 @@ export function fakeModel(
       {
         "general.architecture": "llama",
         "general.name": "Fake",
-        "llama.context_length": 8192,
+        "llama.context_length": 16384,
         "llama.block_count": 4,
         "llama.embedding_length": 256,
         "llama.attention.head_count": 4,

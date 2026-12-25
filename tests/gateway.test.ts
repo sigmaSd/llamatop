@@ -317,7 +317,7 @@ test("clients: a run turned on is in pi's config at once, and the config follows
 test("runs: a new run gets the default context (32K), or its model's own when that is smaller", async () => {
   const { core, alpha, dir } = await setup("default-context");
   try {
-    expect(alpha.options.ctx).toBe(8192); // the fake models were trained on 8192
+    expect(alpha.options.ctx).toBe(16384); // the fake models were trained on 16384
     expect(alpha.options.parallel).toBe(1); // one request at a time, not llama.cpp's four
     fakeModel(join(dir, "models", "Long-Q4_K_M.gguf"), { "llama.context_length": 262144 });
     await core.scan();

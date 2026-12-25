@@ -290,7 +290,7 @@ async function shared(core: Core, query: URLSearchParams, write: (line: string) 
     if (also.length) write(`  also, not options here: ${also.join(" ")}`);
     if (r.build.repo && r.build.repo !== LLAMA_CPP) write(`  with a build of ${r.build.repo}`);
     write(
-      `  ${speeds(r.results, r.memory)}${r.test < TEST ? " (an older test: its rewriting is too high, more so with ngram)" : ""}`,
+      `  ${speeds(r.results, r.memory)}${r.test < TEST ? " (an older test: its speeds don't compare with yours)" : ""}`,
     );
   }
   if (!rows.length) write("- none");

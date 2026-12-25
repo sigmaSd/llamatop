@@ -54,7 +54,7 @@ test("a change: options about speed and memory only, with values they take", asy
     const change = (c: Record<string, unknown>) => changed(run, c, builds).options;
     expect(change({ ubatch: 1024 })).toEqual({ ...run.options, ubatch: 1024 });
     expect(change({ ctx: null })).toEqual({ parallel: 1 });
-    expect(run.options.ctx).toBe(8192); // the run itself isn't touched
+    expect(run.options.ctx).toBe(16384); // the run itself isn't touched
     expect(() => change({ temp: 0 })).toThrow('"temp" is not an option to try');
     expect(() => change({ ple: "/etc/passwd" })).toThrow("not an option");
     expect(() => change({ extraArgs: "--host 0.0.0.0" })).toThrow("not an option");
@@ -122,7 +122,7 @@ spawns("a search: tries copies, compares them, and saves the winner with its fig
     await core.startRun(run.id);
     expect((await ask("try", { run: "a", tries: [{ temp: 1 }] })).text).toContain("Error: ");
     expect((await ask("try", { run: "z", tries: [] })).text).toContain('no run named "z". They are: a');
-    expect((await ask("try", { run: "a", tries: [{ ctx: 512 }] })).text).toContain("needs 8192 tokens");
+    expect((await ask("try", { run: "a", tries: [{ ctx: 512 }] })).text).toContain("needs 14336 tokens");
     expect((await ask("try", { run: "a", tries: [{ mtp: "on" }] })).text).toContain(
       "no layer to guess ahead",
     );

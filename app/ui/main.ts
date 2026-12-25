@@ -1011,8 +1011,12 @@ function benchView(run: RunView): Kid[] {
           h(
             "tbody",
             null,
-            row("Reading a prompt", b.results.read, "A 5 000-token prompt of code"),
-            row("Writing an answer", b.results.write, "An explanation of that code, up to 512 tokens"),
+            row("Reading a prompt", b.results.read, "A 10 000-token prompt of code"),
+            row(
+              "Writing an answer",
+              b.results.write,
+              "Answers about that code, up to 512 tokens each, in one conversation",
+            ),
             row(
               "Rewriting a file",
               b.results.edit,
@@ -1025,7 +1029,7 @@ function benchView(run: RunView): Kid[] {
       ? h(
           "p",
           { class: "note", style: "margin-top: 8px" },
-          "Measured with an older test, where ngram-mod could copy its own first answer: rewriting looks faster than it is. Measure again to compare or share it.",
+          "Measured with an older test, so these speeds don't compare with new ones. Measure again to compare or share it.",
         )
       : null,
     b?.busy && !now
