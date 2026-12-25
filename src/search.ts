@@ -11,7 +11,8 @@
 
 import { cpus, freemem, totalmem } from "node:os";
 import { basename } from "node:path";
-import { BUSY, type Results } from "./bench.ts";
+import { type Results, TEST } from "./bench.ts";
+import { BUSY } from "./busy.ts";
 import type { Binary } from "./binaries.ts";
 import type { Core } from "./core.ts";
 import type { ModelFile } from "./models.ts";
@@ -30,6 +31,8 @@ export interface Try {
   memory?: SharedRun["memory"];
   /** % of the processor other programs were using meanwhile. */
   busy?: number;
+  /** The program that used the most of it. */
+  busyBy?: string;
   error?: string;
 }
 
@@ -150,7 +153,7 @@ function tryLine(search: Search, i: number): string {
       : "";
   const busy =
     (t.busy ?? 0) >= BUSY
-      ? `. The computer was busy meanwhile (other programs used ${t.busy}% of the processor): not a fair figure, tell the user`
+      ? `. The computer was busy meanwhile (other programs used up to ${t.busy}% of the processor${t.busyBy ? `, ${t.busyBy} the most` : ""}): not a fair figure, tell the user`
       : "";
   return `${head} ${speeds(t.results, t.memory)}${by}${busy}`;
 }
@@ -286,7 +289,9 @@ async function shared(core: Core, query: URLSearchParams, write: (line: string) 
     const also = [...Object.entries(set.env).map(([k, v]) => `${k}=${v}`), set.extraArgs].filter(Boolean);
     if (also.length) write(`  also, not options here: ${also.join(" ")}`);
     if (r.build.repo && r.build.repo !== LLAMA_CPP) write(`  with a build of ${r.build.repo}`);
-    write(`  ${speeds(r.results, r.memory)}`);
+    write(
+      `  ${speeds(r.results, r.memory)}${r.test < TEST ? " (an older test: its rewriting is too high, more so with ngram)" : ""}`,
+    );
   }
   if (!rows.length) write("- none");
 }

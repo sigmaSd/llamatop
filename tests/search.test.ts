@@ -5,6 +5,7 @@ import { FAKE_SERVER, fakeModel, HOME, scratch } from "./_env.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
+import { watchGaps } from "../src/busy.ts";
 import { Core } from "../src/core.ts";
 import type { Binary } from "../src/binaries.ts";
 import { changed, versus } from "../src/search.ts";
@@ -30,7 +31,7 @@ async function setup(name: string) {
     }),
   );
   const core = new Core(join(dir, "state"));
-  core.lookFor = 5;
+  core.watch = () => watchGaps({ ms: 5 });
   core.isLlamaCpp = async () => false;
   await core.init();
   core.sharedRuns = async () => [];

@@ -1013,15 +1013,26 @@ function benchView(run: RunView): Kid[] {
             null,
             row("Reading a prompt", b.results.read, "A 5 000-token prompt of code"),
             row("Writing an answer", b.results.write, "An explanation of that code, up to 512 tokens"),
-            row("Rewriting a file", b.results.edit, "A 77-line file written back with a small change"),
+            row(
+              "Rewriting a file",
+              b.results.edit,
+              "Two files of about 70 lines written back, each with a small change",
+            ),
           ),
+        )
+      : null,
+    b?.oldTest && !now
+      ? h(
+          "p",
+          { class: "note", style: "margin-top: 8px" },
+          "Measured with an older test, where ngram-mod could copy its own first answer: rewriting looks faster than it is. Measure again to compare or share it.",
         )
       : null,
     b?.busy && !now
       ? h(
           "p",
           { class: "note warn", style: "margin-top: 8px" },
-          `The computer was busy during the test: other programs used ${b.busy}% of the processor, so these speeds may be too low. Measure again when it's quiet.`,
+          `The computer was busy during the test: other programs used up to ${b.busy}% of the processor${b.busyBy ? ` (${b.busyBy} the most)` : ""}, so these speeds may be too low. Measure again when it's quiet.`,
         )
       : null,
     now
@@ -1041,7 +1052,7 @@ function benchView(run: RunView): Kid[] {
             icon("gauge"),
             b ? "Measure again" : "Measure",
           ),
-          b
+          b && !b.oldTest
             ? h(
                 "button",
                 {
@@ -1064,7 +1075,7 @@ function benchView(run: RunView): Kid[] {
               : "The same test for every run, a few minutes: compare settings, or share the result.",
           ),
         ),
-    b && !now && sharing.has(run.id) ? shareView(run, b) : null,
+    b && !b.oldTest && !now && sharing.has(run.id) ? shareView(run, b) : null,
     h(
       "p",
       { class: "sub", style: "margin-top: 8px" },
@@ -1114,6 +1125,13 @@ function shareView(run: RunView, b: NonNullable<RunView["bench"]>) {
           "p",
           { class: "note", style: "margin-bottom: 8px" },
           `Not shared, only named (a path, or not a speed setting llamatop knows): ${r.leftOut.join(", ")}`,
+        )
+      : null,
+    b.busy
+      ? h(
+          "p",
+          { class: "note", style: "margin-bottom: 8px" },
+          "The site will mark it as not a clean run, since the computer was busy during the test. Measured again when it's quiet, it won't be.",
         )
       : null,
     h("pre", { class: "log share" }, JSON.stringify(r, null, 2)),

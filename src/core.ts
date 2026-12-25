@@ -29,8 +29,9 @@ import {
 import { arch, cpus, freemem, homedir, release, totalmem, version } from "node:os";
 import { dirname, join } from "node:path";
 import { Awake } from "./awake.ts";
-import { BUSY, busyWatch, CONTEXT, measure, type Results, type Step, TEST, thinkingOff } from "./bench.ts";
+import { CONTEXT, measure, type Results, type Step, TEST, thinkingOff } from "./bench.ts";
 import * as llamacpp from "./llamacpp.ts";
+import { BUSY, type Watch, watchGaps, watchProcesses } from "./busy.ts";
 import { type Binary, Binaries, onPath, resolveBinary } from "./binaries.ts";
 import {
   type Client,
@@ -216,11 +217,15 @@ interface Speed {
 /** A run's last measuring (bench.json), and the settings it was `launched` with then. */
 interface Bench {
   launched: string;
+  /** The version of the test (src/bench.ts TEST); none: 1. Another one's figures don't compare. */
+  test?: number;
   at: number;
   results: Results;
   memory: SharedRun["memory"];
-  /** % of the processor other programs were using meanwhile (src/bench.ts busyWatch); none: measured before 0.1.30. */
+  /** % of the processor other programs were using meanwhile (src/busy.ts), and the one that used the most; none:
+   * measured before 0.1.30. Its name stays here: it isn't shared. */
   busy?: number;
+  busyBy?: string;
   /** What sharing it would send; null when it can't be (`why`). */
   record: SharedRun | null;
   why: string;
@@ -1177,14 +1182,14 @@ export class Core {
     signal.throwIfAborted();
     const p = await this.startRun(run.id);
     signal.throwIfAborted();
-    const others = busyWatch(undefined, this.lookFor);
+    const watch = this.watch(p.pid);
     const results = await measure(p, {
       template: thinkingOff(model),
       signal,
       onStep: step,
-      between: () => others.look(),
+      watch,
     });
-    const busy = others.percent();
+    const { percent: busy, by: busyBy } = watch.busy() ?? {};
     const memory = memoryOf(p.placement, runArgs(run, this.can(run)));
     let record: SharedRun | null = null;
     let why = "";
@@ -1193,7 +1198,7 @@ export class Core {
     } catch (e) {
       why = (e as Error).message;
     }
-    return { launched: p.launched, at: Date.now(), results, memory, busy, record, why };
+    return { launched: p.launched, test: TEST, at: Date.now(), results, memory, busy, busyBy, record, why };
   }
 
   // ------------------------------------------------------------------ trying settings for an agent (src/search.ts)
@@ -1207,10 +1212,10 @@ export class Core {
     return this.#key({ ...run, name: "" });
   }
 
-  /** A run's last measuring, when it's of the settings it has now. */
+  /** A run's last measuring, when it's of the settings it has now, by the test as it is now. */
   measuredAsIs(run: Run): Bench | null {
     const b = this.#benches[run.id];
-    return b?.launched === this.#key(run) ? b : null;
+    return b?.launched === this.#key(run) && b.test === TEST ? b : null;
   }
 
   /**
@@ -1225,7 +1230,7 @@ export class Core {
       {
         change: {},
         run: base,
-        ...(asIs ? { results: asIs.results, memory: asIs.memory, busy: asIs.busy } : {}),
+        ...(asIs ? { results: asIs.results, memory: asIs.memory, busy: asIs.busy, busyBy: asIs.busyBy } : {}),
       },
       ...changes.map((change) => {
         const run = withChange(base, change, this.binaries);
@@ -1233,7 +1238,9 @@ export class Core {
         return {
           change,
           run,
-          ...(before ? { results: before.results, memory: before.memory, busy: before.busy } : {}),
+          ...(before
+            ? { results: before.results, memory: before.memory, busy: before.busy, busyBy: before.busyBy }
+            : {}),
         };
       }),
     ];
@@ -1280,7 +1287,7 @@ export class Core {
       const tooBig = this.#tooBig(await this.#hostNeed(trial), usual);
       if (tooBig) throw new Error(tooBig);
       const b = await this.#measured(trial, signal);
-      Object.assign(t, { results: b.results, memory: b.memory, busy: b.busy });
+      Object.assign(t, { results: b.results, memory: b.memory, busy: b.busy, busyBy: b.busyBy });
       this.#tried.set(this.#settingsKey(trial), b);
       // the run as it is: its page has the figures too
       if (!Object.keys(t.change).length && this.runs.some((r) => r.id === base.id)) {
@@ -1373,8 +1380,9 @@ export class Core {
   /** Asks GitHub; a test answers itself. */
   isLlamaCpp = inLlamaCpp;
 
-  /** How long (ms) what else the computer does is looked at between the test's parts; a test makes it short. */
-  lookFor = 500;
+  /** Sees what else the computer does during the test of the server `pid`; a test makes it short. */
+  watch = (pid: number): Watch =>
+    process.platform === "linux" ? watchProcesses([pid, process.pid]) : watchGaps();
 
   /** Why the last measuring stopped short, and of which run ("": it didn't). */
   benchError = { runId: "", error: "" };
@@ -1478,6 +1486,7 @@ export class Core {
     const bench = this.#benches[this.run(id).id];
     if (!bench) throw new UserError("Measure it first");
     if (!bench.record) throw new UserError(`It can't be shared: ${bench.why}`);
+    if (bench.test !== TEST) throw new UserError("The test has changed since: measure it again first");
     const from = repo
       .trim()
       .replace(/^https:\/\/huggingface\.co\//, "")
@@ -1849,8 +1858,10 @@ export class Core {
                 results: bench.results,
                 memory: bench.memory,
                 busy: bench.busy !== undefined && bench.busy >= BUSY ? bench.busy : 0,
+                busyBy: bench.busyBy ?? "",
                 record: bench.record,
                 why: bench.why,
+                oldTest: bench.test !== TEST,
                 changed:
                   bench.launched !== launchKey(this.binaryFor(run), runArgs(run, this.can(run)), run.env),
               }

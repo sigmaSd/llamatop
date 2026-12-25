@@ -1,9 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
 import { FAKE_SERVER, fakeModel, scratch } from "./_env.ts";
-import { busyWatch, median, thinkingOff } from "../src/bench.ts";
+import { measure, median, TEST, thinkingOff } from "../src/bench.ts";
+import { readStat, watchGaps, watchProcesses } from "../src/busy.ts";
 import { checkRecord, type SharedRun, SITE } from "../src/record.ts";
 import { Core, UserError } from "../src/core.ts";
 import { type Run, runArgs } from "../src/runs.ts";
@@ -222,6 +225,45 @@ test("a vision model on a card of its own: said without the card's name here, an
   expect(visionApart([])).toBe("none");
 });
 
+test("the test: nothing is asked twice, since a server may copy what it wrote before; the two count together", async () => {
+  const asked: string[] = [];
+  const questions: string[] = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    const { messages, max_tokens } = JSON.parse(body);
+    const file = max_tokens > 1000;
+    if (file) asked.push(JSON.stringify(messages));
+    else questions.push(JSON.stringify(messages));
+    // the second file: three times the words, in the same time
+    const timings = {
+      prompt_n: 1000,
+      prompt_ms: 1000,
+      predicted_n: file ? 300 * (asked.length * 2 - 1) : 100,
+      // the first answer's slower: a third one is asked, and the middle one counts
+      predicted_ms: file ? 4000 : questions.length === 2 ? 4000 : 2000,
+      draft_n: 200,
+      draft_n_accepted: file ? 100 * asked.length : 50,
+    };
+    res.end(`data: ${JSON.stringify({ choices: [], timings })}\n\n`);
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    const results = await measure({ port: (server.address() as AddressInfo).port, key: "k" });
+    expect(asked.length).toBe(2);
+    expect(new Set(asked).size).toBe(2);
+    expect(questions.length).toBe(4); // "Say hi." first
+    expect(new Set(questions).size).toBe(4);
+    expect(results).toEqual({
+      read: { tokens: 1000, tps: 1000 },
+      write: { tokens: 100, tps: 50, kept: 25 },
+      edit: { tokens: 600, tps: 150, kept: 75 },
+    });
+  } finally {
+    server.close();
+  }
+});
+
 test("a build's repository: the remote that has its commit, llama.cpp's own first, none for a commit of one's own", async () => {
   const dir = scratch("checkout");
   const git = (...args: string[]) =>
@@ -317,21 +359,57 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
-test("what else the computer was doing: the processor's use while the server had nothing to do", async () => {
+test("what else the computer does: the processor's use, less the server's own, and the program that took the most", async () => {
+  expect(readStat("12 (a (b) c) S 1 2 3 4 5 6 7 8 9 10 30 12 0 0 20")).toEqual({ name: "a (b) c", ms: 420 });
+  expect(readStat("")).toBeUndefined();
+  const proc = scratch("proc");
+  const program = (pid: number, ticks: number, command: string) => {
+    mkdirSync(join(proc, String(pid)), { recursive: true });
+    writeFileSync(
+      join(proc, String(pid), "stat"),
+      `${pid} (MainThread) S 1 2 3 4 5 6 7 8 9 10 ${ticks} 0 0 0 20`,
+    );
+    writeFileSync(join(proc, String(pid), "cmdline"), `${command}\0--flag\0`);
+  };
+  let used = 0;
+  let idle = 0;
+  const times = () => [{ user: used, nice: 0, sys: 0, idle, irq: 0 }];
+  const watch = watchProcesses([1], { proc, times, every: 60_000 });
+  expect(watch.busy()).toBeUndefined();
+  // ten seconds of processor: the server took 5 s, others 2 s, the most a compiler that wasn't there before
+  program(1, 1000, "/x/llama-server");
+  program(2, 9000, "/usr/bin/editor");
+  await watch.before();
+  program(1, 1500, "/x/llama-server");
+  program(2, 9040, "/usr/bin/editor");
+  program(3, 160, "/usr/lib/cc1plus");
+  used += 7000;
+  idle += 3000;
+  await watch.after();
+  expect(watch.busy()).toEqual({ percent: 20, by: "cc1plus" });
+  // a quiet request after it: the busiest one is what's said
+  await watch.before();
+  idle += 10_000;
+  await watch.after();
+  expect(watch.busy()).toEqual({ percent: 20, by: "cc1plus" });
+});
+
+test("what else the computer does, without a list of processes: its use between the requests", async () => {
   // one processor of two busy each time it's looked at
   let n = 0;
-  const watch = busyWatch(() => {
+  const times = () => {
     n += 100;
     const at = { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 };
     return [
       { ...at, user: n },
       { ...at, idle: n },
     ];
-  }, 1);
-  expect(watch.percent()).toBeUndefined();
-  await watch.look();
-  await watch.look();
-  expect(watch.percent()).toBe(50);
+  };
+  const watch = watchGaps({ times, ms: 1 });
+  expect(watch.busy()).toBeUndefined();
+  await watch.before();
+  await watch.after();
+  expect(watch.busy()).toEqual({ percent: 50, by: "" });
 });
 
 test("the test's middle value, and the least thinking a model allows", () => {
@@ -351,7 +429,7 @@ async function core(name: string) {
   fakeModel(join(dir, "models", "a.gguf"), { "general.name": "Model A" });
   fakeModel(join(dir, "models", "b.gguf"), { "general.name": "Model B", "llama.block_count": 5 });
   const c = new Core(join(dir, "state"));
-  c.lookFor = 5;
+  c.watch = () => watchGaps({ ms: 5 });
   c.isLlamaCpp = async () => false;
   c.appVersion = "1.2.3";
   c.settings.folders = [join(dir, "models")];
@@ -416,6 +494,20 @@ spawns(
         "You don't have c.gguf (huggingface.co/someone/Model-A-GGUF)",
       );
       await expect(c.useShared("https://example.com", async () => sent)).rejects.toThrow(UserError);
+
+      // measured with an older test: said so, not shared, and measured again before anything's compared with it
+      const file = join(c.dir, "bench.json");
+      const kept = JSON.parse(readFileSync(file, "utf8"));
+      expect(kept[a.id].test).toBe(TEST);
+      expect(view.bench?.oldTest).toBe(false);
+      expect(c.measuredAsIs(c.run(a.id))).not.toBeNull();
+      delete kept[a.id].test; // as kept before there was a second one
+      writeFileSync(file, JSON.stringify(kept));
+      const later = new Core(c.dir);
+      await later.scan();
+      expect(later.state().runs.find((x) => x.id === a.id)!.bench?.oldTest).toBe(true);
+      expect(() => later.shareRun(a.id)).toThrow("measure it again");
+      expect(later.measuredAsIs(later.run(a.id))).toBeNull();
 
       // changed since: said so
       c.updateRun(a.id, { options: { ctx: 16384 } });

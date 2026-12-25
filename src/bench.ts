@@ -2,41 +2,55 @@
 // wherever they were measured. Its answers are thrown away; only llama.cpp's own timings are kept.
 //   read    a long prompt (about 5 000 tokens of code), as a coding agent sends
 //   write   an answer about that code, up to 512 tokens
-//   edit    a 77-line file written back with a small change: where guessing from repeats (ngram-mod) shows, which
-//           doubles this and does nothing for the answer above (~/dev/llm-bench, December 2026)
+//   edit    two files of about 70 lines, each written back with a small change: where guessing from repeats (ngram-mod)
+//           shows
+// Nothing is asked twice: ngram-mod remembers what it wrote for as long as the server runs, so the same file asked again
+// is a copy of its first answer, not a rewriting (test 1 did that: Muse Glimmer, 94 tok/s the first time, 150 the second).
 // The sampling is the test's, whatever the run sets, since it changes how many of the guessed words are right: the answer
 // with llama.cpp's usual one (at temperature 0 a drafter looked half again as fast as it is in use: Muse Glimmer with
 // DFlash, 45 tok/s for 35), the file with the likeliest word each time, as edits need. As little thinking as the model
-// allows. Each part is done twice, a third time when the two differ by more than a tenth, and the middle one counts.
+// allows. Reading and writing are done twice, a third time when the two differ by more than a tenth, and the middle one
+// counts; of the two files, their words over their time.
 //
-// The texts (bench-texts.json) are copies of two of llamatop's own files as they were in December 2026. They, the
+// The texts (bench-texts.json) are copies of three of llamatop's own files as they were in December 2026. They, the
 // questions and the limits are the test: change any and TEST goes up, since the figures no longer compare.
 
-import { cpus } from "node:os";
 import texts from "./bench-texts.json" with { type: "json" };
+import type { Watch } from "./busy.ts";
 import type { SharedRun } from "./record.ts";
 
-export const TEST = 1;
+export const TEST = 2;
 
 /** The context the test needs: its longest prompt and answer, for any tokenizer. */
 export const CONTEXT = 8192;
 
 const CODE = `You are a coding agent. This is a file of the project:\n\n\`\`\`ts\n${texts.read}\`\`\``;
-const FILE = `You are a coding agent. This is src/ffmpeg.ts:\n\n\`\`\`ts\n${texts.edit}\`\`\``;
-const ANSWER = [
+const ANSWERS = [
+  "Explain in detail what this file does, part by part, and what could go wrong in each part.",
+  "Review this file as a careful colleague would: what's fragile, what's unclear, and what you would change first, with your reasons.",
+  "Describe, step by step, what happens from the moment a run is started until it's stopped, for someone new to the project.",
+].map((content) => [
   { role: "system", content: CODE },
+  { role: "user", content },
+]);
+const edit = (path: string, text: string, change: string) => [
+  { role: "system", content: `You are a coding agent. This is ${path}:\n\n\`\`\`ts\n${text}\`\`\`` },
   {
     role: "user",
-    content: "Explain in detail what this file does, part by part, and what could go wrong in each part.",
+    content: `${change} Reply with the complete updated file in one \`\`\`ts code block, nothing else.`,
   },
 ];
-const EDIT = [
-  { role: "system", content: FILE },
-  {
-    role: "user",
-    content:
-      "Make findFfmpeg return an object { path, dir } instead of the path alone, and update the Ffmpeg class to match. Reply with the complete updated file in one ```ts code block, nothing else.",
-  },
+const EDITS = [
+  edit(
+    "src/ffmpeg.ts",
+    texts.edit,
+    "Make findFfmpeg return an object { path, dir } instead of the path alone, and update the Ffmpeg class to match.",
+  ),
+  edit(
+    "src/tailnet.ts",
+    texts.edit2,
+    "Make findTailnet return null when there are no tailnet addresses, instead of an empty Tailnet, and update its type and its comment to match.",
+  ),
 ];
 const USUAL = { temperature: 0.8, top_k: 40, top_p: 0.95, min_p: 0.05, repeat_penalty: 1 };
 const LIKELIEST = { temperature: 0, top_k: 1, repeat_penalty: 1 };
@@ -57,8 +71,8 @@ export interface BenchOptions {
   template?: Record<string, unknown>;
   signal?: AbortSignal;
   onStep?: (s: Step) => void;
-  /** Waited for before each request, while the server has nothing to do: what else the computer does shows then. */
-  between?: () => Promise<void>;
+  /** Sees what else the computer does during each request that counts (src/busy.ts). */
+  watch?: Watch;
 }
 
 /** The efforts from least to most (src/gateway.ts has the same). */
@@ -125,37 +139,6 @@ async function ask(
   return { draft_n: 0, draft_n_accepted: 0, ...timings } as Required<Timings>;
 }
 
-/** Above this, what else runs on the computer shows in the figures (a build, a video being made). */
-export const BUSY = 15;
-
-/** How much of the processor is in use while the server has nothing to do: look() at each such moment, then percent().
- * `times`: the processor's counters; a test gives its own. */
-export function busyWatch(times = () => cpus().map((c) => c.times), ms = 500) {
-  const wait = (n: number) => new Promise((r) => setTimeout(r, n));
-  const sum = () => {
-    let idle = 0;
-    let all = 0;
-    for (const t of times()) {
-      idle += t.idle;
-      all += t.user + t.nice + t.sys + t.idle + t.irq;
-    }
-    return { idle, all };
-  };
-  let idle = 0;
-  let all = 0;
-  return {
-    async look() {
-      await wait(ms / 5); // the server's own threads settle
-      const before = sum();
-      await wait(ms);
-      const after = sum();
-      idle += after.idle - before.idle;
-      all += after.all - before.all;
-    },
-    percent: () => (all > 0 ? Math.min(100, Math.max(0, Math.round((1 - idle / all) * 100))) : undefined),
-  };
-}
-
 const speed = (tokens: number, ms: number) => (tokens * 1000) / ms;
 /** To a tenth, or a hundredth below 10: 0.42 tok/s isn't 0.4. */
 const tidy = (n: number) => (n < 10 ? Math.round(n * 100) / 100 : Math.round(n * 10) / 10);
@@ -168,6 +151,12 @@ export function median(values: number[]): number {
 }
 
 /** Measure a running server. Throws when it can't be: stopped (`signal`), too little context, an answer cut short. */
+function enough(t: Required<Timings>) {
+  if (t.predicted_n < 32)
+    throw new Error(`the model wrote only ${t.predicted_n} words of an answer: too few to measure`);
+  return t;
+}
+
 export async function measure(
   server: { port: number; key: string },
   options: BenchOptions = {},
@@ -177,49 +166,53 @@ export async function measure(
 
   // not counted: the first answer of a server also prepares the card
   say(1, "Warming up");
-  await options.between?.();
   await ask(server, [{ role: "user", content: "Say hi." }], 16, LIKELIEST, options);
-
-  const twice = async (
-    first: number,
-    what: string,
-    messages: unknown[],
-    most: number,
-    sampling: Record<string, number>,
-  ) => {
-    const all: Required<Timings>[] = [];
-    const one = async () => {
-      await options.between?.();
-      const t = await ask(server, messages, most, { ...sampling, seed: all.length + 1 }, options);
-      if (t.predicted_n < 32)
-        throw new Error(`the model wrote only ${t.predicted_n} words of an answer: too few to measure`);
-      all.push(t);
-      return speed(t.predicted_n, t.predicted_ms);
-    };
-    say(first, what);
-    const a = await one();
-    say(first + 1, `${what}, again`);
-    const b = await one();
-    if (Math.abs(a - b) > 0.1 * Math.min(a, b)) {
-      say(first + 1, `${what}, once more (the first two differ)`);
-      await one();
+  const counted = async (messages: unknown[], most: number, sampling: Record<string, number>) => {
+    await options.watch?.before();
+    try {
+      return enough(await ask(server, messages, most, sampling, options));
+    } finally {
+      await options.watch?.after();
     }
-    const guessed = all.reduce((n, t) => n + t.draft_n, 0);
-    const kept = all.reduce((n, t) => n + t.draft_n_accepted, 0);
-    return {
-      read: {
-        tokens: all[0].prompt_n,
-        tps: tidy(median(all.map((t) => speed(t.prompt_n, t.prompt_ms)))),
-      },
-      wrote: {
-        tokens: Math.round(median(all.map((t) => t.predicted_n))),
-        tps: tidy(median(all.map((t) => speed(t.predicted_n, t.predicted_ms)))),
-        kept: guessed ? Math.round((kept / guessed) * 100) : null,
-      },
-    };
   };
-  const answer = await twice(2, "Reading code and explaining it", ANSWER, 512, USUAL);
-  const edit = await twice(4, "Writing a file back with a change", EDIT, 2000, LIKELIEST);
-  await options.between?.();
-  return { read: answer.read, write: answer.wrote, edit: edit.wrote };
+
+  const answers: Required<Timings>[] = [];
+  const answer = async (step: number, what: string) => {
+    say(step, what);
+    const n = answers.length;
+    const t = await counted(ANSWERS[n], 512, { ...USUAL, seed: n + 1 });
+    answers.push(t);
+    return speed(t.predicted_n, t.predicted_ms);
+  };
+  const a = await answer(2, "Reading code and explaining it");
+  const b = await answer(3, "Reading it again, and reviewing it");
+  if (Math.abs(a - b) > 0.1 * Math.min(a, b)) await answer(3, "Reading it once more (the first two differ)");
+
+  const files: Required<Timings>[] = [];
+  for (const [i, messages] of EDITS.entries()) {
+    say(4 + i, i ? "Writing another file back with a change" : "Writing a file back with a change");
+    files.push(await counted(messages, 2000, { ...LIKELIEST, seed: 1 }));
+  }
+  const sum = (
+    all: Required<Timings>[],
+    key: "predicted_n" | "predicted_ms" | "draft_n" | "draft_n_accepted",
+  ) => all.reduce((n, t) => n + t[key], 0);
+  const kept = (all: Required<Timings>[]) =>
+    sum(all, "draft_n") ? Math.round((sum(all, "draft_n_accepted") / sum(all, "draft_n")) * 100) : null;
+  return {
+    read: {
+      tokens: answers[0].prompt_n,
+      tps: tidy(median(answers.map((t) => speed(t.prompt_n, t.prompt_ms)))),
+    },
+    write: {
+      tokens: Math.round(median(answers.map((t) => t.predicted_n))),
+      tps: tidy(median(answers.map((t) => speed(t.predicted_n, t.predicted_ms)))),
+      kept: kept(answers),
+    },
+    edit: {
+      tokens: Math.round(sum(files, "predicted_n") / files.length),
+      tps: tidy(speed(sum(files, "predicted_n"), sum(files, "predicted_ms"))),
+      kept: kept(files),
+    },
+  };
 }
