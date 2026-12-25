@@ -45,7 +45,17 @@ export interface SharedRun {
   leftOut: string[];
   /** Tokens of context it ran with. */
   context: number;
-  build: { number: number; commit: string; backend: string; repo?: string };
+  build: {
+    number: number;
+    commit: string;
+    backend: string;
+    /** On GitHub, owner/name: only when that commit is there for others to build. */
+    repo?: string;
+    /** The commit's tag there, when it has one: "v1.1.1". */
+    tag?: string;
+    /** What it computes with, when its version changes the speed much: "ROCm 10.2.0". */
+    runtime?: string;
+  };
   computer: {
     /** The cards the model was on, as llama.cpp names them; none: the processor only. */
     cards: { name: string; mib: number }[];
@@ -53,6 +63,8 @@ export interface SharedRun {
     ramGB: number;
     os: string;
   };
+  /** % of the processor other programs were using meanwhile: figures from a busy computer are too low. */
+  busy?: number;
   /** Memory it took, in MiB: on the cards, and the computer's. */
   memory: { card: number; host: number };
   results: {
@@ -84,6 +96,12 @@ export const FLAGS: Record<string, { value: RegExp; also?: string[] }> = {
   "-ot": { value: /^[\w.*|()[\]\\+?^$=,-]{1,200}$/, also: ["--override-tensor"] },
   "--lazy-mode": { value: /^(auto|on|off)$/, also: ["-lzm"] },
   "--moe-cache-mib": { value: INT },
+  // Valinor's (github.com/chaples55/valinor-llm): without them it moves experts to the computer's memory by itself
+  "--moe-cache": { value: /^(auto|on|off)$/ },
+  "--valinor-auto": { value: /^(on|off)$/ },
+  "--no-valinor-auto": { value: SWITCH },
+  "--mmproj-lazy-gpu": { value: SWITCH },
+  "--no-mmproj-lazy-gpu": { value: SWITCH },
   "--swa-full": { value: SWITCH },
   "--mlock": { value: SWITCH },
   "--mmap": { value: SWITCH },
@@ -147,6 +165,7 @@ export function checkRecord(input: unknown): SharedRun {
     "context",
     "build",
     "computer",
+    "busy",
     "memory",
     "results",
   ]);
@@ -185,9 +204,11 @@ export function checkRecord(input: unknown): SharedRun {
     return n;
   });
 
-  const b = object(top.build, "build", ["number", "commit", "backend", "repo"]);
+  const b = object(top.build, "build", ["number", "commit", "backend", "repo", "tag", "runtime"]);
   const commit = text(b.commit, "build.commit", 40);
   if (!/^[0-9a-f]{0,40}$/.test(commit)) throw new Error("build.commit: not a commit");
+  if (b.tag !== undefined && !/^[\w][\w.+-]{0,59}$/.test(text(b.tag, "build.tag", 60)))
+    throw new Error("build.tag: not a tag");
   const c = object(top.computer, "computer", ["cards", "cpu", "ramGB", "os"]);
   const mem = object(top.memory, "memory", ["card", "host"]);
   const r = object(top.results, "results", ["read", "write", "edit"]);
@@ -224,6 +245,8 @@ export function checkRecord(input: unknown): SharedRun {
       commit,
       backend: text(b.backend, "build.backend", 30),
       ...repo(b.repo, "build.repo"),
+      ...(b.tag === undefined ? {} : { tag: String(b.tag) }),
+      ...(b.runtime === undefined ? {} : { runtime: text(b.runtime, "build.runtime", 40, 1) }),
     },
     computer: {
       cards: list(c.cards, "computer.cards", 16).map((x) => {
@@ -237,6 +260,7 @@ export function checkRecord(input: unknown): SharedRun {
       ramGB: number(c.ramGB, "computer.ramGB", 1, 100_000),
       os: text(c.os, "computer.os", 60),
     },
+    ...(top.busy === undefined ? {} : { busy: number(top.busy, "busy", 0, 100) }),
     memory: {
       card: number(mem.card, "memory.card", 0, 10_000_000),
       host: number(mem.host, "memory.host", 0, 10_000_000),

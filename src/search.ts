@@ -11,7 +11,7 @@
 
 import { cpus, freemem, totalmem } from "node:os";
 import { basename } from "node:path";
-import type { Results } from "./bench.ts";
+import { BUSY, type Results } from "./bench.ts";
 import type { Binary } from "./binaries.ts";
 import type { Core } from "./core.ts";
 import type { ModelFile } from "./models.ts";
@@ -28,6 +28,8 @@ export interface Try {
   run: Run;
   results?: Results;
   memory?: SharedRun["memory"];
+  /** % of the processor other programs were using meanwhile. */
+  busy?: number;
   error?: string;
 }
 
@@ -146,7 +148,11 @@ function tryLine(search: Search, i: number): string {
     i && base
       ? ` (${versus(t.results.read.tps, base.read.tps)}, ${versus(t.results.write.tps, base.write.tps)}, ${versus(t.results.edit.tps, base.edit.tps)} against as it is)`
       : "";
-  return `${head} ${speeds(t.results, t.memory)}${by}`;
+  const busy =
+    (t.busy ?? 0) >= BUSY
+      ? `. The computer was busy meanwhile (other programs used ${t.busy}% of the processor): not a fair figure, tell the user`
+      : "";
+  return `${head} ${speeds(t.results, t.memory)}${by}${busy}`;
 }
 
 /** What the tries come to: the fastest at each part, a tie going to the earliest (nearest the run as it is). */

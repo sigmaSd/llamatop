@@ -12,6 +12,7 @@
 // The texts (bench-texts.json) are copies of two of llamatop's own files as they were in December 2026. They, the
 // questions and the limits are the test: change any and TEST goes up, since the figures no longer compare.
 
+import { cpus } from "node:os";
 import texts from "./bench-texts.json" with { type: "json" };
 import type { SharedRun } from "./record.ts";
 
@@ -56,6 +57,8 @@ export interface BenchOptions {
   template?: Record<string, unknown>;
   signal?: AbortSignal;
   onStep?: (s: Step) => void;
+  /** Waited for before each request, while the server has nothing to do: what else the computer does shows then. */
+  between?: () => Promise<void>;
 }
 
 /** The efforts from least to most (src/gateway.ts has the same). */
@@ -122,6 +125,37 @@ async function ask(
   return { draft_n: 0, draft_n_accepted: 0, ...timings } as Required<Timings>;
 }
 
+/** Above this, what else runs on the computer shows in the figures (a build, a video being made). */
+export const BUSY = 15;
+
+/** How much of the processor is in use while the server has nothing to do: look() at each such moment, then percent().
+ * `times`: the processor's counters; a test gives its own. */
+export function busyWatch(times = () => cpus().map((c) => c.times), ms = 500) {
+  const wait = (n: number) => new Promise((r) => setTimeout(r, n));
+  const sum = () => {
+    let idle = 0;
+    let all = 0;
+    for (const t of times()) {
+      idle += t.idle;
+      all += t.user + t.nice + t.sys + t.idle + t.irq;
+    }
+    return { idle, all };
+  };
+  let idle = 0;
+  let all = 0;
+  return {
+    async look() {
+      await wait(ms / 5); // the server's own threads settle
+      const before = sum();
+      await wait(ms);
+      const after = sum();
+      idle += after.idle - before.idle;
+      all += after.all - before.all;
+    },
+    percent: () => (all > 0 ? Math.min(100, Math.max(0, Math.round((1 - idle / all) * 100))) : undefined),
+  };
+}
+
 const speed = (tokens: number, ms: number) => (tokens * 1000) / ms;
 /** To a tenth, or a hundredth below 10: 0.42 tok/s isn't 0.4. */
 const tidy = (n: number) => (n < 10 ? Math.round(n * 100) / 100 : Math.round(n * 10) / 10);
@@ -143,6 +177,7 @@ export async function measure(
 
   // not counted: the first answer of a server also prepares the card
   say(1, "Warming up");
+  await options.between?.();
   await ask(server, [{ role: "user", content: "Say hi." }], 16, LIKELIEST, options);
 
   const twice = async (
@@ -154,6 +189,7 @@ export async function measure(
   ) => {
     const all: Required<Timings>[] = [];
     const one = async () => {
+      await options.between?.();
       const t = await ask(server, messages, most, { ...sampling, seed: all.length + 1 }, options);
       if (t.predicted_n < 32)
         throw new Error(`the model wrote only ${t.predicted_n} words of an answer: too few to measure`);
@@ -184,5 +220,6 @@ export async function measure(
   };
   const answer = await twice(2, "Reading code and explaining it", ANSWER, 512, USUAL);
   const edit = await twice(4, "Writing a file back with a change", EDIT, 2000, LIKELIEST);
+  await options.between?.();
   return { read: answer.read, write: answer.wrote, edit: edit.wrote };
 }

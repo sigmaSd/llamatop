@@ -1,17 +1,20 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, copyFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
 import { FAKE_SERVER, fakeModel, scratch } from "./_env.ts";
-import { median, thinkingOff } from "../src/bench.ts";
+import { busyWatch, median, thinkingOff } from "../src/bench.ts";
 import { checkRecord, type SharedRun, SITE } from "../src/record.ts";
 import { Core, UserError } from "../src/core.ts";
 import { type Run, runArgs } from "../src/runs.ts";
 import {
   buildRepo,
+  buildTag,
   byUse,
   fingerprint,
   hubRepo,
+  inLlamaCpp,
+  runtimeOf,
   sendUrl,
   sharedId,
   sortArgs,
@@ -70,7 +73,7 @@ test("sharing: only known tuning flags with values they take; paths, keys and na
     ],
     {
       GGML_VK_RM_KQ: "4",
-      GGML_VK_VISIBLE_DEVICES: "1",
+      GGML_VK_VISIBLE_DEVICES: "1", // which card: the record says it its own way, as for -dev
       LLAMA_API_KEY: "secret",
       LLAMA_MTP_DRAFT_VOCAB: "/home/me/vocab.txt",
       GGML_VK_NAME: "me",
@@ -88,15 +91,7 @@ test("sharing: only known tuning flags with values they take; paths, keys and na
   expect(s.draft).toBe("/home/me/draft.gguf");
   expect(s.loras).toEqual(["/home/me/l.gguf"]);
   expect(s.leftOut.sort()).toEqual(
-    [
-      "--ple",
-      "--rpc",
-      "-ctk",
-      "GGML_VK_NAME",
-      "GGML_VK_VISIBLE_DEVICES",
-      "LLAMA_API_KEY",
-      "LLAMA_MTP_DRAFT_VOCAB",
-    ].sort(),
+    ["--ple", "--rpc", "-ctk", "GGML_VK_NAME", "LLAMA_API_KEY", "LLAMA_MTP_DRAFT_VOCAB"].sort(),
   );
   expect(JSON.stringify([s.flags, s.env, s.leftOut])).not.toMatch(/\/home|secret|passwd|10\.0/);
 });
@@ -120,6 +115,14 @@ test("a record: kept as it is when right; refused with the reason when anything 
   expect(wrong((r) => (r.note = "hello"))).toThrow('"note" has no place');
   expect(wrong((r) => delete r.computer)).toThrow("computer: missing");
   expect(wrong((r) => (r.at = "2026-13-45"))).toThrow("not a day");
+  expect(wrong((r) => (r.build.tag = "v1 <b>"))).toThrow("build.tag");
+  expect(wrong((r) => (r.busy = 101))).toThrow("not between");
+  // what makes it possible to do again, when it's known
+  const full = structuredClone(RECORD);
+  Object.assign(full.build, { repo: "someone/valinor", tag: "v1.1.1", runtime: "ROCm 10.2.0" });
+  full.busy = 3;
+  full.flags["--moe-cache"] = "off";
+  expect(checkRecord(structuredClone(full))).toEqual(full);
   expect(() => checkRecord("text")).toThrow("the record: missing");
 });
 
@@ -245,6 +248,86 @@ test("a build's repository: the remote that has its commit, llama.cpp's own firs
   expect(await buildRepo(server, forked.slice(0, 9))).toBe("someone/llama.cpp");
   expect(await buildRepo(server, own.slice(0, 9))).toBeUndefined();
   expect(await buildRepo(server, "")).toBeUndefined();
+  // a fork that goes by another name is one by its files; another project isn't
+  git("remote", "add", "valinor", "https://github.com/someone/valinor.git");
+  git("update-ref", "refs/remotes/valinor/main", own);
+  expect(await buildRepo(server, own.slice(0, 9))).toBeUndefined();
+  mkdirSync(join(dir, "include"));
+  writeFileSync(join(dir, "include", "llama.h"), "");
+  git("add", "include/llama.h");
+  const named = commit();
+  git("update-ref", "refs/remotes/valinor/main", named);
+  expect(await buildRepo(server, named.slice(0, 9))).toBe("someone/valinor");
+  // a checkout of one tag: no branch has it, the repository's tags do
+  git("update-ref", "-d", "refs/remotes/valinor/main");
+  const tags = async (repo: string) => (repo === "someone/valinor" ? `${named}\trefs/tags/v1` : "");
+  expect(await buildRepo(server, named.slice(0, 9), tags)).toBeUndefined(); // not a tag here: nothing's asked
+  git("tag", "v1", named);
+  expect(await buildRepo(server, named.slice(0, 9), tags)).toBe("someone/valinor");
+  expect(await buildRepo(server, named.slice(0, 9), async () => "")).toBeUndefined(); // the tag is only here
+});
+
+test("a build's tag: the one its repository has for that commit, a version's first", async () => {
+  const [one, two] = ["a".repeat(40), "b".repeat(40)];
+  const list = async () =>
+    [
+      `${one}\trefs/tags/nightly`,
+      `${one}\trefs/tags/v1.1.1`,
+      `${"c".repeat(40)}\trefs/tags/v2`,
+      `${two}\trefs/tags/v2^{}`,
+      `${"d".repeat(40)}\trefs/tags/$(x)`,
+    ].join("\n");
+  expect(await buildTag("a/b", one.slice(0, 7), list)).toBe("v1.1.1");
+  expect(await buildTag("a/b", two.slice(0, 9), list)).toBe("v2");
+  expect(await buildTag("a/b", "ddddddd", list)).toBeUndefined();
+  expect(await buildTag("a/b", "eeeeeee", list)).toBeUndefined();
+  expect(await buildTag("a/b", "", list)).toBeUndefined();
+  expect(await buildTag("a/b", one, async () => "")).toBeUndefined(); // GitHub can't be reached
+});
+
+test("a build in no checkout is llama.cpp's own only when its commit is in master there", async () => {
+  const says = (status: string, code = 200) =>
+    (async () => new Response(JSON.stringify({ status }), { status: code })) as unknown as typeof fetch;
+  expect(await inLlamaCpp("d2413cefa", says("behind"))).toBe(true);
+  expect(await inLlamaCpp("d2413cefa", says("identical"))).toBe(true);
+  expect(await inLlamaCpp("d2413cefa", says("diverged"))).toBe(false); // a fork's
+  expect(await inLlamaCpp("d2413cefa", says("", 404))).toBe(false);
+  expect(await inLlamaCpp("../x", says("behind"))).toBe(false);
+  const down = (async () => {
+    throw new Error("offline");
+  }) as unknown as typeof fetch;
+  expect(await inLlamaCpp("d2413cefa", down)).toBe(false);
+});
+
+test("the ROCm a server uses: its own version file, else its HIP library's; none on another backend", async () => {
+  const dir = scratch("rocm");
+  mkdirSync(join(dir, ".info"));
+  mkdirSync(join(dir, "lib"));
+  const maps = join(dir, "maps");
+  writeFileSync(maps, `7f00-7f01 r-xp 0 00:1f 1 ${dir}/lib/libamdhip64.so.7.17.26434-0000000\n`);
+  expect(await runtimeOf(1, maps)).toBe("HIP 7.17");
+  writeFileSync(join(dir, ".info", "version"), "10.2.0-81\n");
+  expect(await runtimeOf(1, maps)).toBe("ROCm 10.2.0");
+  writeFileSync(maps, "7f00-7f01 r-xp 0 00:1f 1 /usr/lib64/libvulkan.so.1\n");
+  expect(await runtimeOf(1, maps)).toBeUndefined();
+  expect(await runtimeOf(1, join(dir, "nothing"))).toBeUndefined();
+});
+
+test("what else the computer was doing: the processor's use while the server had nothing to do", async () => {
+  // one processor of two busy each time it's looked at
+  let n = 0;
+  const watch = busyWatch(() => {
+    n += 100;
+    const at = { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 };
+    return [
+      { ...at, user: n },
+      { ...at, idle: n },
+    ];
+  }, 1);
+  expect(watch.percent()).toBeUndefined();
+  await watch.look();
+  await watch.look();
+  expect(watch.percent()).toBe(50);
 });
 
 test("the test's middle value, and the least thinking a model allows", () => {
@@ -264,6 +347,8 @@ async function core(name: string) {
   fakeModel(join(dir, "models", "a.gguf"), { "general.name": "Model A" });
   fakeModel(join(dir, "models", "b.gguf"), { "general.name": "Model B", "llama.block_count": 5 });
   const c = new Core(join(dir, "state"));
+  c.lookFor = 5;
+  c.isLlamaCpp = async () => false;
   c.appVersion = "1.2.3";
   c.settings.folders = [join(dir, "models")];
   c.settings.defaultBinary = FAKE_SERVER;
@@ -306,6 +391,7 @@ spawns(
       expect(r.leftOut).toEqual(["--foo"]);
       expect(r.app).toBe("1.2.3");
       expect(r.build).toMatchObject({ number: 4242, commit: "abcdef1" });
+      expect(r.busy).toBeTypeOf("number");
       expect(JSON.stringify(r)).not.toContain("/home");
 
       expect(() => c.shareRun(a.id, "not a repo")).toThrow("owner/name");

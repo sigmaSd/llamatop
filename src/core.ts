@@ -29,7 +29,7 @@ import {
 import { arch, cpus, freemem, homedir, release, totalmem, version } from "node:os";
 import { dirname, join } from "node:path";
 import { Awake } from "./awake.ts";
-import { CONTEXT, measure, type Results, type Step, TEST, thinkingOff } from "./bench.ts";
+import { BUSY, busyWatch, CONTEXT, measure, type Results, type Step, TEST, thinkingOff } from "./bench.ts";
 import * as llamacpp from "./llamacpp.ts";
 import { type Binary, Binaries, onPath, resolveBinary } from "./binaries.ts";
 import {
@@ -88,6 +88,8 @@ import {
   backendOf,
   buildOf,
   buildRepo,
+  buildTag,
+  inLlamaCpp,
   fetchShared,
   fingerprint,
   LLAMA_CPP,
@@ -96,6 +98,7 @@ import {
   sendUrl,
   sharedFile,
   sharedId,
+  runtimeOf,
   sortArgs,
   toRun,
 } from "./share.ts";
@@ -216,6 +219,8 @@ interface Bench {
   at: number;
   results: Results;
   memory: SharedRun["memory"];
+  /** % of the processor other programs were using meanwhile (src/bench.ts busyWatch); none: measured before 0.1.30. */
+  busy?: number;
   /** What sharing it would send; null when it can't be (`why`). */
   record: SharedRun | null;
   why: string;
@@ -1172,16 +1177,23 @@ export class Core {
     signal.throwIfAborted();
     const p = await this.startRun(run.id);
     signal.throwIfAborted();
-    const results = await measure(p, { template: thinkingOff(model), signal, onStep: step });
+    const others = busyWatch(undefined, this.lookFor);
+    const results = await measure(p, {
+      template: thinkingOff(model),
+      signal,
+      onStep: step,
+      between: () => others.look(),
+    });
+    const busy = others.percent();
     const memory = memoryOf(p.placement, runArgs(run, this.can(run)));
     let record: SharedRun | null = null;
     let why = "";
     try {
-      record = checkRecord(await this.#record(run, model, p, results, memory));
+      record = checkRecord(await this.#record(run, model, p, results, memory, busy));
     } catch (e) {
       why = (e as Error).message;
     }
-    return { launched: p.launched, at: Date.now(), results, memory, record, why };
+    return { launched: p.launched, at: Date.now(), results, memory, busy, record, why };
   }
 
   // ------------------------------------------------------------------ trying settings for an agent (src/search.ts)
@@ -1210,11 +1222,19 @@ export class Core {
     base = structuredClone(base);
     const asIs = this.measuredAsIs(base);
     const tries: Try[] = [
-      { change: {}, run: base, ...(asIs ? { results: asIs.results, memory: asIs.memory } : {}) },
+      {
+        change: {},
+        run: base,
+        ...(asIs ? { results: asIs.results, memory: asIs.memory, busy: asIs.busy } : {}),
+      },
       ...changes.map((change) => {
         const run = withChange(base, change, this.binaries);
         const before = this.#tried.get(this.#settingsKey(run));
-        return { change, run, ...(before ? { results: before.results, memory: before.memory } : {}) };
+        return {
+          change,
+          run,
+          ...(before ? { results: before.results, memory: before.memory, busy: before.busy } : {}),
+        };
       }),
     ];
     for (const t of tries) {
@@ -1260,7 +1280,7 @@ export class Core {
       const tooBig = this.#tooBig(await this.#hostNeed(trial), usual);
       if (tooBig) throw new Error(tooBig);
       const b = await this.#measured(trial, signal);
-      Object.assign(t, { results: b.results, memory: b.memory });
+      Object.assign(t, { results: b.results, memory: b.memory, busy: b.busy });
       this.#tried.set(this.#settingsKey(trial), b);
       // the run as it is: its page has the figures too
       if (!Object.keys(t.change).length && this.runs.some((r) => r.id === base.id)) {
@@ -1350,6 +1370,12 @@ export class Core {
     return this.gateway?.port ?? this.settings.gatewayPort;
   }
 
+  /** Asks GitHub; a test answers itself. */
+  isLlamaCpp = inLlamaCpp;
+
+  /** How long (ms) what else the computer does is looked at between the test's parts; a test makes it short. */
+  lookFor = 500;
+
   /** Why the last measuring stopped short, and of which run ("": it didn't). */
   benchError = { runId: "", error: "" };
 
@@ -1376,6 +1402,7 @@ export class Core {
     p: Running,
     results: Results,
     memory: SharedRun["memory"],
+    busy?: number,
   ): Promise<SharedRun> {
     const binary = this.binaryFor(run);
     const sorted = sortArgs(runArgs(run, this.can(run)), run.env);
@@ -1390,7 +1417,12 @@ export class Core {
     const about = buildOf(build?.version ?? "");
     // the one llamatop downloaded is llama.cpp's own release
     const own = binary === llamacpp.installed(this.#llamaDir)?.server;
-    const repo = own ? LLAMA_CPP : await buildRepo(binary, about.commit);
+    const repo = own
+      ? LLAMA_CPP
+      : ((await buildRepo(binary, about.commit)) ??
+        ((await this.isLlamaCpp(about.commit)) ? LLAMA_CPP : undefined));
+    const tag = repo && (await buildTag(repo, about.commit));
+    const runtime = p.pid ? await runtimeOf(p.pid) : undefined;
     return {
       v: 1,
       test: TEST,
@@ -1413,6 +1445,8 @@ export class Core {
         ...about,
         backend: plain(backendOf(used[0] ?? ""), 30),
         ...(repo ? { repo } : {}),
+        ...(tag ? { tag } : {}),
+        ...(runtime ? { runtime } : {}),
       },
       computer: {
         cards: cards.map((c) => ({ name: plain(c.label, 120), mib: c.mib })),
@@ -1420,6 +1454,7 @@ export class Core {
         ramGB: Math.max(1, Math.round(totalmem() / 2 ** 30)),
         os: system(),
       },
+      ...(busy === undefined ? {} : { busy }),
       memory,
       results,
     };
@@ -1813,6 +1848,7 @@ export class Core {
                 at: bench.at,
                 results: bench.results,
                 memory: bench.memory,
+                busy: bench.busy !== undefined && bench.busy >= BUSY ? bench.busy : 0,
                 record: bench.record,
                 why: bench.why,
                 changed:

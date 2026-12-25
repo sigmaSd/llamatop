@@ -30,6 +30,8 @@ async function setup(name: string) {
     }),
   );
   const core = new Core(join(dir, "state"));
+  core.lookFor = 5;
+  core.isLlamaCpp = async () => false;
   await core.init();
   core.sharedRuns = async () => [];
   const run = core.createRun(core.models.find((m) => m.file === "a.gguf")!.path);

@@ -4,8 +4,8 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { open, realpath, stat } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { open, readFile, realpath, stat } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import type { Card } from "./binaries.ts";
 import { checkRecord, ENV, FLAGS, isRepo, REPO, type SharedFile, type SharedRun, SITE } from "./record.ts";
 import { cleanOptions, OPTIONS, quote, type Run } from "./runs.ts";
@@ -26,6 +26,8 @@ const QUIET = new Set(
     "--log-verbosity -v --verbose --metrics --no-webui --host --port --api-key --slots --no-slots"
   ).split(" "),
 );
+/** Variables that only say which card to use, as -dev does. */
+const WHICH_CARD = /^(GGML_VK|CUDA|HIP|ROCR)_VISIBLE_DEVICES$/;
 const DRAFT = new Set(["-md", "--model-draft", "--spec-draft-model"]);
 
 export interface Sorted {
@@ -58,6 +60,7 @@ export function sortArgs(args: string[], env: Record<string, string> = {}): Sort
     }
   }
   for (const [k, v] of Object.entries(env)) {
+    if (WHICH_CARD.test(k)) continue;
     if (ENV.name.test(k) && ENV.value.test(v)) out.env[k] = v;
     else if (/^\w{1,60}$/.test(k)) left.add(k);
   }
@@ -107,27 +110,97 @@ export const LLAMA_CPP = "ggml-org/llama.cpp";
 
 /**
  * The GitHub repository a build is from, when it's in a checkout that knows its commit: a fork's flags and speed are its
- * own. llama.cpp's own repository when it has that commit too; none for a commit that's on no remote.
+ * own. llama.cpp's own repository when it has that commit too; none for a commit that's on no remote. A checkout of one
+ * tag (git clone --branch v1) has no branch that says so: the repository's tags do (`list`, as for buildTag).
  */
-export async function buildRepo(binary: string, commit: string): Promise<string | undefined> {
+export async function buildRepo(
+  binary: string,
+  commit: string,
+  list: (repo: string) => Promise<string> = remoteTags,
+): Promise<string | undefined> {
   if (!commit) return undefined;
   const dir = dirname(await realpath(binary).catch(() => binary));
   const git = (...args: string[]) =>
     new Promise<string>((resolve) => {
       execFile("git", ["-C", dir, ...args], { timeout: 5000 }, (err, out) => resolve(err ? "" : out));
     });
-  const branches = await git("branch", "-r", "--contains", commit, "--format=%(refname:lstrip=2)");
-  const remotes = [...new Set(branches.split("\n").map((b) => b.split("/")[0].trim()))].filter(Boolean);
-  const repos: string[] = [];
-  for (const remote of remotes) {
+  const lines = async (...args: string[]) => (await git(...args)).split("\n").map((l) => l.trim());
+  // a build kept in another project's checkout says nothing of itself; a fork may have a name of its own
+  const ours = !!(await git("ls-tree", "--full-tree", "--name-only", commit, "include/llama.h")).trim();
+  const repoOf = async (remote: string) => {
     const m = /github\.com[:/]([^/]+)\/(.+?)(?:\.git)?\/?$/.exec(
       (await git("remote", "get-url", remote)).trim(),
     );
-    // a build kept in another project's checkout says nothing of itself
-    if (m && /llama/i.test(m[2]) && isRepo(`${m[1]}/${m[2]}`)) repos.push(`${m[1]}/${m[2]}`);
+    const repo = m && (ours || /llama/i.test(m[2])) ? `${m[1]}/${m[2]}` : "";
+    return isRepo(repo) ? repo : "";
+  };
+  const has = await lines("branch", "-r", "--contains", commit, "--format=%(refname:lstrip=2)");
+  const remotes = [...new Set(has.map((b) => b.split("/")[0]))].filter(Boolean);
+  const repos = (await Promise.all(remotes.map(repoOf))).filter(Boolean);
+  if (!repos.length && (await git("tag", "--points-at", commit)).trim()) {
+    const others = (await lines("remote")).filter((r) => r && !remotes.includes(r));
+    for (const repo of (await Promise.all(others.map(repoOf))).filter(Boolean))
+      if (await buildTag(repo, commit, list)) repos.push(repo);
   }
   return repos.find((r) => r === LLAMA_CPP) ?? repos[0];
 }
+
+/** Whether a commit is in llama.cpp's own master, asked of GitHub: for a build that's in no checkout (a distribution's
+ * package, a download). It's compared, not only looked up: GitHub finds a fork's commits from the repository forked too. */
+export async function inLlamaCpp(commit: string, ask: typeof fetch = fetch): Promise<boolean> {
+  if (!/^[0-9a-f]{7,40}$/.test(commit)) return false;
+  try {
+    const r = await ask(`https://api.github.com/repos/${LLAMA_CPP}/compare/master...${commit}?per_page=1`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!r.ok) return false;
+    const { status } = (await r.json()) as { status?: string };
+    return status === "behind" || status === "identical";
+  } catch {
+    return false;
+  }
+}
+
+/** The tag a commit has in its GitHub repository, asked there: one that's only in the checkout helps nobody. A version's
+ * ("v1.2") before another. `list`: what `git ls-remote --tags` answers; a test gives its own. */
+export async function buildTag(
+  repo: string,
+  commit: string,
+  list: (repo: string) => Promise<string> = remoteTags,
+): Promise<string | undefined> {
+  if (!commit) return undefined;
+  const tags = (await list(repo))
+    .split("\n")
+    .map((l) => /^([0-9a-f]{40})\s+refs\/tags\/(.+?)(?:\^\{\})?$/.exec(l.trim()))
+    .filter((m) => m?.[1].startsWith(commit))
+    .map((m) => m![2])
+    .filter((t) => /^[\w][\w.+-]{0,59}$/.test(t));
+  return tags.find((t) => /^v?\d/.test(t)) ?? tags[0];
+}
+/** Over https and without the user's git logins: a public repository needs none. */
+const remoteTags = (repo: string) =>
+  new Promise<string>((resolve) => {
+    execFile(
+      "git",
+      ["-c", "credential.helper=", "ls-remote", "--tags", `https://github.com/${repo}`],
+      { timeout: 10_000, maxBuffer: 16 << 20, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
+      (err, out) => resolve(err ? "" : out),
+    );
+  });
+
+/** The ROCm a running server uses, "ROCm 10.2.0": the same build is several times slower with an old one. From the library
+ * it loaded (`maps`: Linux's list of a process's files); undefined when it uses none, or can't be told. */
+export async function runtimeOf(pid: number, maps = `/proc/${pid}/maps`): Promise<string | undefined> {
+  const lib = /(\/\S*\/libamdhip64\.so[.\d]*)\S*/.exec(await readFile(maps, "utf8").catch(() => ""));
+  if (!lib) return undefined;
+  const says = await readFile(join(dirname(lib[1]), "..", ".info", "version"), "utf8").catch(() => "");
+  const rocm = /^\d+(\.\d+){1,2}/.exec(says.trim())?.[0];
+  if (rocm) return `ROCm ${rocm}`;
+  // a distribution's package has no such file: its HIP library's own version
+  const hip = /\.so\.(\d+\.\d+)/.exec(lib[1])?.[1];
+  return hip && `HIP ${hip}`;
+}
+
 /** "build 12823 (3ab385146)" (src/binaries.ts parseVersion). */
 export function buildOf(version: string): { number: number; commit: string } {
   const m = /^build (\d+) \(([0-9a-f]+)\)$/.exec(version);

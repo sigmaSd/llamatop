@@ -1017,6 +1017,13 @@ function benchView(run: RunView): Kid[] {
           ),
         )
       : null,
+    b?.busy && !now
+      ? h(
+          "p",
+          { class: "note warn", style: "margin-top: 8px" },
+          `The computer was busy during the test: other programs used ${b.busy}% of the processor, so these speeds may be too low. Measure again when it's quiet.`,
+        )
+      : null,
     now
       ? null
       : h(
