@@ -7,6 +7,7 @@ import { expect, test } from "vite-plus/test";
 import { FAKE_SERVER, fakeModel, scratch } from "./_env.ts";
 import { measure, median, TEST, thinkingOff } from "../src/bench.ts";
 import { readStat, watchGaps, watchProcesses } from "../src/busy.ts";
+import { BENCHES } from "../src/benches.ts";
 import { checkRecord, type SharedRun, SITE } from "../src/record.ts";
 import { Core, UserError } from "../src/core.ts";
 import { type Run, runArgs } from "../src/runs.ts";
@@ -521,14 +522,16 @@ spawns(
       const file = join(c.dir, "bench.json");
       const kept = JSON.parse(readFileSync(file, "utf8"));
       expect(kept[a.id].test).toBe(TEST);
-      expect(view.bench?.oldTest).toBe(false);
+      expect(view.bench).toMatchObject({ test: TEST, oldTest: false });
       expect(c.measuredAsIs(c.run(a.id))).not.toBeNull();
       delete kept[a.id].test; // as kept before there was a second one
       writeFileSync(file, JSON.stringify(kept));
       const later = new Core(c.dir);
       await later.scan();
-      expect(later.state().runs.find((x) => x.id === a.id)!.bench?.oldTest).toBe(true);
-      expect(() => later.shareRun(a.id)).toThrow("measure it again");
+      expect(later.state().runs.find((x) => x.id === a.id)!.bench).toMatchObject({ test: 1, oldTest: true });
+      expect(() => later.shareRun(a.id)).toThrow(
+        `Measured with Bench V1, and the current one is V${TEST}: measure it again`,
+      );
       expect(later.measuredAsIs(later.run(a.id))).toBeNull();
 
       // changed since: said so
@@ -561,3 +564,8 @@ spawns(
     }
   },
 );
+
+test("every bench is described, in order; the last one is the test", () => {
+  expect(BENCHES.map((b) => b.version)).toEqual(BENCHES.map((_, i) => i + 1));
+  expect(TEST).toBe(BENCHES.length);
+});

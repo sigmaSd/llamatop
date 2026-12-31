@@ -12,6 +12,7 @@
 import { cpus, freemem, totalmem } from "node:os";
 import { basename } from "node:path";
 import { type Results, TEST } from "./bench.ts";
+import { benchName } from "./benches.ts";
 import { BUSY } from "./busy.ts";
 import type { Binary } from "./binaries.ts";
 import type { Core } from "./core.ts";
@@ -278,7 +279,7 @@ async function shared(core: Core, query: URLSearchParams, write: (line: string) 
         b.r.results.write.tps - a.r.results.write.tps,
     )
     .slice(0, 30);
-  write(`Runs people measured with the same test (${SITE}). Speeds only compare on the same card.`);
+  write(`Runs people measured with llamatop's speed test (${SITE}). Speeds only compare on the same card.`);
   for (const { r, sameCard, have } of rows) {
     const set = toRun(r);
     const cards = r.computer.cards.map((c) => `${c.name}, ${MB(c.mib)}`).join(" + ") || r.computer.cpu;
@@ -290,7 +291,7 @@ async function shared(core: Core, query: URLSearchParams, write: (line: string) 
     if (also.length) write(`  also, not options here: ${also.join(" ")}`);
     if (r.build.repo && r.build.repo !== LLAMA_CPP) write(`  with a build of ${r.build.repo}`);
     write(
-      `  ${speeds(r.results, r.memory)}${r.test < TEST ? " (an older test: its speeds don't compare with yours)" : ""}`,
+      `  ${speeds(r.results, r.memory)}${r.test < TEST ? ` (${benchName(r.test)}, yours are V${TEST}: the speeds don't compare)` : ""}`,
     );
   }
   if (!rows.length) write("- none");

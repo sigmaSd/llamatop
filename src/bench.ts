@@ -14,13 +14,16 @@
 // tenth, and the middle one counts; of the two files, their words over their time.
 //
 // The texts (bench-texts.json) are copies of four of llamatop's own files as they were in December 2026. They, the
-// questions and the limits are the test: change any and TEST goes up, since the figures no longer compare.
+// questions and the limits are the test: change any and it needs a new version, with what it measures (src/benches.ts),
+// since the figures no longer compare.
 
 import texts from "./bench-texts.json" with { type: "json" };
+import { BENCHES } from "./benches.ts";
 import type { Watch } from "./busy.ts";
 import type { SharedRun } from "./record.ts";
 
-export const TEST = 3;
+/** This test's version. */
+export const TEST = BENCHES.at(-1)!.version;
 
 /** The context the test needs: its prompt, its questions and their answers, for any tokenizer. */
 export const CONTEXT = 14_336;

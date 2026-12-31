@@ -9,6 +9,7 @@
 
 import "./desktop.ts";
 import type { Core } from "../../src/core.ts";
+import { BENCHES, benchName } from "../../src/benches.ts";
 import type { Fit } from "../../src/fit.ts";
 import {
   CACHE_RAM_FLOOR,
@@ -1096,7 +1097,7 @@ function benchView(run: RunView): Kid[] {
       ? h(
           "p",
           { class: "note", style: "margin-top: 8px" },
-          "Measured with an older test, so these speeds don't compare with new ones. Measure again to compare or share it.",
+          `Measured with ${benchName(b.test)}. The current one is V${BENCHES.at(-1)!.version}, and their speeds don't compare. Measure again to compare or share it.`,
         )
       : null,
     b?.busy && !now
@@ -1142,7 +1143,7 @@ function benchView(run: RunView): Kid[] {
             "span",
             { class: "sub grow" },
             b
-              ? `${new Date(b.at).toLocaleDateString()}${b.changed ? ", with its settings before they changed" : ""}`
+              ? `${benchName(b.test)}, ${new Date(b.at).toLocaleDateString()}${b.changed ? ", with its settings before they changed" : ""}`
               : "The same test for every run, a few minutes: compare settings, or share the result.",
           ),
         ),

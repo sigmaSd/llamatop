@@ -30,6 +30,7 @@ import { arch, cpus, freemem, homedir, release, totalmem, version } from "node:o
 import { dirname, join } from "node:path";
 import { Awake } from "./awake.ts";
 import { CONTEXT, measure, type Results, type Step, TEST, thinkingOff } from "./bench.ts";
+import { benchName } from "./benches.ts";
 import * as llamacpp from "./llamacpp.ts";
 import { BUSY, type Watch, watchGaps, watchProcesses } from "./busy.ts";
 import { type Binary, Binaries, onPath, resolveBinary } from "./binaries.ts";
@@ -1542,7 +1543,10 @@ export class Core {
     const bench = this.#benches[this.run(id).id];
     if (!bench) throw new UserError("Measure it first");
     if (!bench.record) throw new UserError(`It can't be shared: ${bench.why}`);
-    if (bench.test !== TEST) throw new UserError("The test has changed since: measure it again first");
+    if (bench.test !== TEST)
+      throw new UserError(
+        `Measured with ${benchName(bench.test ?? 1)}, and the current one is V${TEST}: measure it again first`,
+      );
     const from = repo
       .trim()
       .replace(/^https:\/\/huggingface\.co\//, "")
@@ -1935,6 +1939,7 @@ export class Core {
                 busyBy: bench.busyBy ?? "",
                 record: bench.record,
                 why: bench.why,
+                test: bench.test ?? 1,
                 oldTest: bench.test !== TEST,
                 changed:
                   bench.launched !== launchKey(this.binaryFor(run), runArgs(run, this.can(run)), run.env),
