@@ -481,6 +481,12 @@ export class Core {
     const got = llamacpp.installed(this.#llamaDir);
     const list = await this.#builds.list([...this.settings.binaries, ...(got ? [got.server] : [])]);
     this.binaries = list.map((b) => ({ ...b, downloaded: b.path === got?.server }));
+    // the default may be none of these: asked too, so whether there's a voice is known once the builds are (voiceBinary)
+    const usual = this.settings.defaultBinary || onPath();
+    if (usual) {
+      this.#builds.about(usual, () => this.changed());
+      await this.#builds.asked(usual);
+    }
   }
 
   /** Stops the runs started on request that have been ready and unused for Settings' unloadAfter minutes. */
