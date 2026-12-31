@@ -42,6 +42,8 @@ shared with llamatop.
   model folder (Cohere Transcribe, Whisper, Parakeet…), the gateway also writes down recordings:
   `POST /v1/audio/transcriptions` as OpenAI's (multipart, `file` and `language` if known), answered
   `{"text": …}`. It runs on the processor, leaving the graphics cards to the runs, and needs ffmpeg.
+- **Reading aloud**: with a voice llama.cpp can run (Kokoro…) in a model folder, the gateway speaks too:
+  `POST /v1/audio/speech` as OpenAI's, answered with a WAV. Also on the processor, beside the runs.
 - **pi and opencode**: turn a run on for either and it's in its config at once, kept up to date as you change
   the run. llamatop writes only its own `llamatop` provider into `~/.pi/agent/models.json` or
   `~/.config/opencode/opencode.json`; the rest of the file stays as it was, and the file from before llamatop

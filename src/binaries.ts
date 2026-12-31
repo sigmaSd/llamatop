@@ -2,7 +2,7 @@
 // llama.cpp checkout, where build/bin/llama-server is looked for). Each is asked its version once (per file
 // change): `llama-server --version` prints "version: 1.1.0-dev (build 12823, commit 3ab385146)" and the
 // compiler line, on stderr. Its `--help` says whether it can guess ahead with a model's own layer for it (MTP:
-// `--spec-type draft-mtp`), and whether it can keep conversations on disk (`--cache-disk`). The cards it can use (`--list-devices`) are asked apart, for the builds runs use, once per
+// `--spec-type draft-mtp`), whether it can keep conversations on disk (`--cache-disk`), and whether it can speak (`--tts-voice`). The cards it can use (`--list-devices`) are asked apart, for the builds runs use, once per
 // file change and llamatop start: listing them starts every card's driver, which wakes a sleeping card.
 
 import { spawn } from "node:child_process";
@@ -19,12 +19,14 @@ export interface Binary {
   mtp: boolean;
   /** It takes --cache-disk: conversations kept on disk, read back after a restart. */
   diskCache: boolean;
+  /** Its server reads text aloud (/v1/audio/speech, since November 2026; --tts-voice came with it). */
+  speaks: boolean;
   /** llamatop downloaded it (src/llamacpp.ts). */
   downloaded?: boolean;
 }
 
 /** What a build says of itself. */
-type About = Pick<Binary, "ok" | "version" | "mtp" | "diskCache">;
+type About = Pick<Binary, "ok" | "version" | "mtp" | "diskCache" | "speaks">;
 
 export const runnable = (p: string) => {
   try {
@@ -111,7 +113,7 @@ function ask(
 
 async function askVersion(path: string): Promise<About> {
   const v = await ask(path, ["--version"]);
-  if (v.error) return { ok: false, version: v.error, mtp: false, diskCache: false };
+  if (v.error) return { ok: false, version: v.error, mtp: false, diskCache: false, speaks: false };
   const ok = v.code === 0 || /version:/.test(v.out);
   const help = ok ? await ask(path, ["--help"]) : null;
   return {
@@ -119,6 +121,7 @@ async function askVersion(path: string): Promise<About> {
     version: parseVersion(v.out) || `exited with ${v.code}`,
     mtp: !!help && /--spec-type/.test(help.out) && help.out.includes("draft-mtp"),
     diskCache: !!help && /--cache-disk\b/.test(help.out),
+    speaks: !!help && /--tts-voice\b/.test(help.out),
   };
 }
 
@@ -193,7 +196,15 @@ export class Binaries {
       try {
         mtime = statSync(path).mtimeMs;
       } catch {
-        out.push({ path, version: "not found", ok: false, fromPath: false, mtp: false, diskCache: false });
+        out.push({
+          path,
+          version: "not found",
+          ok: false,
+          fromPath: false,
+          mtp: false,
+          diskCache: false,
+          speaks: false,
+        });
         continue;
       }
       let k = this.#known.get(path);

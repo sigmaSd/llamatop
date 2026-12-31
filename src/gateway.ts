@@ -5,7 +5,8 @@
 // request" (src/core.ts ensure). GET /v1/models lists the runs; POST /models/unload {"model": name} stops one
 // (llama.cpp's router has the same), so a client that started a run on request can give its memory back.
 // POST /v1/audio/transcriptions (OpenAI's: multipart with `file`, and `language` if known) writes down speech with
-// the speech model (src/speech.ts), listed in /v1/models with meta.kind "transcribe". /llamatop/… is for agents finding the
+// the speech model (src/speech.ts), listed in /v1/models with meta.kind "transcribe"; POST /v1/audio/speech reads text
+// aloud with the voice model (src/voice.ts), listed with meta.kind "speak" and its languages. /llamatop/… is for agents finding the
 // best settings for this computer (src/search.ts), from this computer only.
 //
 // Signs of life: a model can take minutes to load or to read a long chat, and a phone can't tell that from a
@@ -52,6 +53,12 @@ export interface GatewayRuns {
   speech(): { name: string } | null;
   /** The words in a recording; throws a GatewayError when there's no speech model. */
   transcribe(audio: Uint8Array, type: string, language?: string): Promise<string>;
+  /** The voice model, when there's one (its id in /v1/models) and whether it's up. */
+  voice(): { name: string; ready: boolean; languages: string[] } | null;
+  /** Its server, started if need be; throws a GatewayError when there's no voice model. */
+  speak(): Promise<Running>;
+  /** A text it reads begins, and ends. */
+  speaking(on: boolean): void;
 }
 
 /** Efforts least to most, as acp-chat's gateway lists them; others after, as the template gave them. */
@@ -230,8 +237,26 @@ export async function startGateway(
             },
           ]
         : [];
+      const vo = runs.voice();
+      const voice = vo
+        ? [
+            {
+              id: vo.name,
+              object: "model",
+              owned_by: "llamatop",
+              created: 0,
+              // as llama-server says it of a model that gives sound only
+              architecture: { input_modalities: ["text"], output_modalities: ["audio"] },
+              meta: {
+                kind: "speak",
+                ready: vo.ready,
+                ...(vo.languages.length ? { languages: vo.languages } : {}),
+              },
+            },
+          ]
+        : [];
       res.writeHead(200, { "content-type": "application/json" });
-      return res.end(JSON.stringify({ object: "list", data: [...chat, ...speech] }));
+      return res.end(JSON.stringify({ object: "list", data: [...chat, ...speech, ...voice] }));
     }
     if (req.method === "POST" && (path === "/v1/models/unload" || path === "/models/unload")) {
       let name: unknown;
@@ -326,7 +351,13 @@ export async function startGateway(
       }
     }
     let target: Running | null;
-    if (name) target = await runs.ensure(name);
+    // text to read aloud goes to the voice, whatever model it names (OpenAI's clients say "tts-1"), unless it's a run
+    const aloud =
+      req.method === "POST" &&
+      (path === "/v1/audio/speech" || path === "/audio/speech") &&
+      !runs.list().some((r) => r.name === name);
+    if (aloud) target = await runs.speak();
+    else if (name) target = await runs.ensure(name);
     else {
       target = runs.only();
       if (!target) throw new GatewayError(400, 'say which run in "model" (several or none are running)');
@@ -336,8 +367,9 @@ export async function startGateway(
     // counted as under way, which would keep the run from ever stopping unused
     if (res.closed) return;
     const by = device?.name || undefined;
-    runs.used(running.name, by);
-    res.on("close", () => runs.done(running.name, by));
+    if (aloud) runs.speaking(true);
+    else runs.used(running.name, by);
+    res.on("close", () => (aloud ? runs.speaking(false) : runs.done(running.name, by)));
 
     const headers = new Headers();
     for (const [k, v] of Object.entries(req.headers)) {

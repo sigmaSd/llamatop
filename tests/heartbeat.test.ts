@@ -31,6 +31,11 @@ async function setup(o: { start?: number; fail?: string; say: (res: ServerRespon
     unload: async () => {},
     speech: () => null,
     transcribe: async () => "",
+    voice: () => null,
+    speak: async () => {
+      throw new GatewayError(404, "no voice");
+    },
+    speaking: () => {},
   };
   const gateway = await startGateway(runs, { port: 0, key: () => "", beat: 40 });
   const url = `http://127.0.0.1:${gateway.port}/v1`;

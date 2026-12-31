@@ -11,6 +11,7 @@ import { join } from "node:path";
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
   console.log("--spec-type none,ngram-simple   type of speculative decoding"); // no draft-mtp: this build can't
+  console.log("--tts-voice VOICE   voice for audio generation");
   console.log("-cdisk, --cache-disk PATH   directory of the disk prompt cache");
   process.exit(0);
 }
@@ -70,6 +71,10 @@ createServer((req, res) => {
   req.on("data", (c) => (body += c));
   req.on("end", () => {
     const json = body ? JSON.parse(body) : {};
+    if (req.url === "/v1/audio/speech") {
+      res.writeHead(200, { "content-type": "audio/wav" });
+      return res.end(JSON.stringify({ pid: process.pid, args, input: json.input }));
+    }
     const answer = {
       model: alias,
       args,

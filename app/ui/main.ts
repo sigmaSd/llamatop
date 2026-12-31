@@ -292,16 +292,20 @@ function renderSide() {
       ),
     );
   });
-  // the models, then the speech models (speech to text, src/speech.ts): not runs, one of them in use
+  // the models, then the speech models (speech to text, src/speech.ts) and the voices (src/voice.ts): not runs, one
+  // of each in use
   const models = [
     ...state.models.filter((m) => m.kind === "model"),
     ...state.models.filter((m) => m.kind === "speech"),
+    ...state.models.filter((m) => m.kind === "voice"),
   ].map((m) => {
     const n = state!.runs.filter((r) => r.model === m.path).length;
     const what =
       m.kind === "speech"
         ? `speech · ${m.quant} · ${GB(m.size)}${state!.speech?.path === m.path ? " · in use" : ""}`
-        : `${m.quant} · ${GB(m.size)}${m.mmproj.length ? " · vision" : ""}${n ? ` · ${n} run${n > 1 ? "s" : ""}` : ""}`;
+        : m.kind === "voice"
+          ? `voice · ${m.quant} · ${GB(m.size)}${state!.voice?.path === m.path ? " · in use" : ""}`
+          : `${m.quant} · ${GB(m.size)}${m.voice ? " · speaks" : m.mmproj.length ? " · vision" : ""}${n ? ` · ${n} run${n > 1 ? "s" : ""}` : ""}`;
     return h(
       "button",
       {
@@ -725,7 +729,70 @@ function speechModelView(m: ModelView) {
   );
 }
 
+/** What a voice needs to know: where apps send text, or that no build can run it. */
+function voiceNote() {
+  const v = state!.voice;
+  if (!v) return null;
+  return v.can
+    ? h(
+        "p",
+        { class: "sub", style: "margin-bottom: 0" },
+        `Apps send text to the gateway's /v1/audio/speech (OpenAI's), as model "${v.name}", with the API key.`,
+      )
+    : h(
+        "p",
+        { class: "note warn", "data-f": "voice-build", style: "margin-bottom: 0" },
+        "None of your llama.cpp builds can read aloud: it needs one from November 2026 or later.",
+      );
+}
+
+const VOICE_RUNS =
+  "Runs on the processor, beside the runs, so the graphics cards stay theirs. Started by the first request, stopped after 10 idle minutes.";
+
+/** A voice's page: not a run (src/voice.ts), so no New run; whether it's the one /v1/audio/speech reads with. */
+function voiceView(m: ModelView) {
+  const s = state!;
+  const used = s.voice?.path === m.path;
+  const fact = (k: string, v: Kid) => [h("dt", null, k), h("dd", null, v)];
+  return h(
+    "div",
+    null,
+    h("div", { class: "head" }, h("h1", { class: "grow selectable" }, stem(m.file))),
+    h("p", { class: "sub", style: "margin-top: 4px" }, `${m.title} · reads aloud`),
+    h("h2", null, "Reading aloud"),
+    h(
+      "div",
+      { class: "card" },
+      sw(
+        "Use it to read aloud",
+        used
+          ? "Llama Chat can read its answers with it."
+          : s.voice
+            ? `${s.voice.title} is used now: one voice at a time.`
+            : "No voice is used now.",
+        used,
+        "voice-use",
+        (on) => act(() => post("settings", { voiceModel: on ? m.path : "off" })),
+      ),
+      used ? voiceNote() : null,
+      h("p", { class: "sub", style: "margin-bottom: 0" }, VOICE_RUNS),
+    ),
+    h("h2", null, "What its header says"),
+    h(
+      "dl",
+      { class: "facts card" },
+      ...fact("Architecture", m.arch),
+      ...fact("Quantization", m.quant),
+      ...fact("Size", GB(m.size)),
+      ...fact("Languages", m.voice?.languages.join(", ") || "not said"),
+      ...fact("File", h("span", { class: "mono" }, m.path)),
+      ...fact("Sound", h("span", { class: "mono" }, m.voice?.mmproj ?? "")),
+    ),
+  );
+}
+
 function modelView(m: ModelView) {
+  if (m.kind === "voice") return voiceView(m);
   if (m.kind === "speech") return speechModelView(m);
   const runs = state!.runs.filter((r) => r.model === m.path);
   const fact = (k: string, v: Kid) => [h("dt", null, k), h("dd", null, v)];
@@ -2781,6 +2848,7 @@ function settingsView() {
     ),
 
     speechSettings(),
+    voiceSettings(),
 
     h("h2", null, "pi and opencode"),
     h(
@@ -3090,6 +3158,53 @@ function speechSettings() {
             `Apps send recordings to the gateway's /v1/audio/transcriptions (OpenAI's), as model "${chosen.name}", with the API key.`,
           )
         : null,
+    ),
+  );
+}
+
+/** Settings → Reading aloud: the voice the gateway's /v1/audio/speech reads with (src/voice.ts). */
+function voiceSettings() {
+  const s = state!;
+  const found = s.models.filter((m) => m.voice);
+  const first = found.find((m) => m.kind === "voice");
+  const want = s.settings.voiceModel;
+  return h(
+    "div",
+    null,
+    h("h2", null, "Reading aloud"),
+    h(
+      "div",
+      { class: "card" },
+      found.length
+        ? h(
+            "label",
+            { class: "field" },
+            h("span", null, "Voice"),
+            h(
+              "select",
+              {
+                "data-f": "voice-model",
+                onchange: (e: Event) =>
+                  act(() => post("settings", { voiceModel: (e.target as HTMLSelectElement).value })),
+              },
+              h(
+                "option",
+                { value: "", selected: want === "" },
+                first ? `The first found (${first.title})` : "None",
+              ),
+              ...found.map((m) =>
+                h("option", { value: m.path, selected: want === m.path }, `${m.title} · ${m.quant}`),
+              ),
+              h("option", { value: "off", selected: want === "off" }, "Off"),
+            ),
+            h("small", null, VOICE_RUNS),
+          )
+        : h(
+            "p",
+            { class: "sub", style: "margin: 0" },
+            "No voice found: put one llama.cpp can run (such as Kokoro, huggingface.co/ggml-org/Kokoro-82M-GGUF: the model and its mmproj) in a folder of its own, in one of the model folders.",
+          ),
+      voiceNote(),
     ),
   );
 }

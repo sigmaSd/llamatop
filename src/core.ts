@@ -46,6 +46,7 @@ import { type Fit, Fitter, withBlocks } from "./fit.ts";
 import { type Gateway, GatewayError, startGateway } from "./gateway.ts";
 import { findTailnet, type Tailnet, tailnetAddresses } from "./tailnet.ts";
 import { SpeechToText } from "./speech.ts";
+import { Voice } from "./voice.ts";
 import { Ffmpeg } from "./ffmpeg.ts";
 import { commonFolders, DRAFT_ARCHS, memoryEstimate, type ModelFile, ModelFinder } from "./models.ts";
 import {
@@ -126,6 +127,8 @@ export interface Settings {
   speechModel: string;
   /** The language assumed when a request names none ("en"…); "": the model tells, if it can. */
   speechLanguage: string;
+  /** The voice /v1/audio/speech reads with (src/voice.ts): its path; "" the first found, "off" none. */
+  voiceModel: string;
   /** The provider llamatop owns in pi's and opencode's configs. */
   providerId: string;
   /** Where those configs are; "": the usual place. */
@@ -161,6 +164,7 @@ const defaults = (): Settings => ({
   ownDevices: false,
   speechModel: "",
   speechLanguage: "",
+  voiceModel: "",
   providerId: "llamatop",
   configPaths: { pi: "", opencode: "" },
   theme: "auto",
@@ -330,6 +334,7 @@ export class Core {
   #trial: Run | null = null;
 
   readonly speech: SpeechToText;
+  readonly voice: Voice;
   /** ffmpeg, which speech to text needs: where it is, or how to install it (src/ffmpeg.ts). */
   readonly ffmpeg = new Ffmpeg();
 
@@ -340,6 +345,7 @@ export class Core {
       ...(options.speechWorker ? { worker: options.speechWorker } : {}),
       log: (line) => console.error(line),
     });
+    this.voice = new Voice(join(dir, "voice-pid.json"), () => this.changed());
     mkdirSync(dir, { recursive: true });
     this.settings = { ...defaults(), ...readJson<Partial<Settings>>(join(dir, "settings.json"), {}) };
     // a settings.json from before a client was added lacks its entry
@@ -403,7 +409,7 @@ export class Core {
   async init() {
     writeJson(join(this.dir, "settings.json"), this.settings); // the gateway key, kept from the first start
     this.awake.recover();
-    const reaped = this.processes.reap();
+    const reaped = this.processes.reap() + this.voice.reap();
     if (reaped) console.log(`Stopped ${reaped} llama-server(s) left running by a previous llamatop`);
     await this.startGateway();
     this.#syncSkill();
@@ -479,6 +485,7 @@ export class Core {
 
   /** Stops the runs started on request that have been ready and unused for Settings' unloadAfter minutes. */
   async unloadIdle(now = Date.now()) {
+    await this.voice.unloadIdle(now);
     const after = this.settings.unloadAfter * 60_000;
     if (!after || this.bench) return;
     for (const p of this.processes.live()) {
@@ -495,7 +502,7 @@ export class Core {
   async stop() {
     this.#getting?.abort();
     this.#benchStop?.abort();
-    await this.processes.stopAll();
+    await Promise.all([this.processes.stopAll(), this.voice.close()]);
     this.#cardsWanted = false;
     this.awake.hold(false);
     clearInterval(this.#tailnetTimer);
@@ -511,6 +518,21 @@ export class Core {
     if (want === "off") return null;
     const found = this.models.filter((m) => m.kind === "speech");
     return (want ? found.find((m) => m.path === want) : found[0]) ?? null;
+  }
+
+  /** The voice the gateway reads with: Settings' choice, else the first model found that only speaks; null when off or none. */
+  voiceModel(): ModelFile | null {
+    const want = this.settings.voiceModel;
+    if (want === "off") return null;
+    return this.models.find((m) => (want ? m.path === want && m.voice : m.kind === "voice")) ?? null;
+  }
+
+  /** The build that runs the voice: the default one if it can speak, else the first that can; null when none can. */
+  voiceBinary(): string | null {
+    // (the default may be in no list; what it says of itself is asked once, and remembered)
+    const usual = this.settings.defaultBinary || onPath();
+    if (usual && this.#builds.about(usual, () => this.changed())?.speaks) return usual;
+    return this.binaries.find((b) => b.ok && b.speaks)?.path ?? null;
   }
 
   // ------------------------------------------------------------------ change notices
@@ -646,6 +668,34 @@ export class Core {
           );
         return this.speech.transcribe(m, ffmpeg, this.settings.speechLanguage, audio, type, language);
       },
+      voice: () => {
+        const m = this.voiceModel();
+        // (one no build can run isn't offered: clients would ask it for nothing)
+        if (!m || !this.voiceBinary()) return null;
+        return {
+          name: speechName(m),
+          ready: this.voice.phase() === "ready",
+          languages: m.voice?.languages ?? [],
+        };
+      },
+      speak: async () => {
+        const m = this.voiceModel();
+        if (!m) throw new GatewayError(404, "no voice model (Settings → Reading aloud)");
+        this.voiceBinary(); // asks the default build what it can do, if it wasn't yet
+        await this.#builds.asked(this.settings.defaultBinary);
+        const binary = this.voiceBinary();
+        if (!binary)
+          throw new GatewayError(
+            503,
+            "none of your llama.cpp builds can read aloud: it needs one from November 2026 or later",
+          );
+        try {
+          return await this.voice.up(m, speechName(m), binary);
+        } catch (e) {
+          throw new GatewayError(503, (e as Error).message);
+        }
+      },
+      speaking: (on: boolean) => (on ? this.voice.used() : this.voice.done()),
     };
     const open = (tailnet?: Tailnet) =>
       startGateway(runs, {
@@ -1662,6 +1712,10 @@ export class Core {
       s.speechModel = str(patch.speechModel);
       this.speech.close(); // the next request loads the new one
     }
+    if ("voiceModel" in patch) {
+      s.voiceModel = str(patch.voiceModel);
+      void this.voice.stop(); // the next request starts the new one
+    }
     if ("speechLanguage" in patch) {
       const l = str(patch.speechLanguage).trim().toLowerCase();
       if (l && !/^[a-z]{2,3}$/.test(l))
@@ -1758,6 +1812,20 @@ export class Core {
           : null,
       },
       ffmpeg: { path: this.ffmpeg.path(), install: this.ffmpeg.install },
+      voice: (() => {
+        const m = this.voiceModel();
+        return m
+          ? {
+              path: m.path,
+              name: speechName(m),
+              title: m.title,
+              languages: m.voice?.languages ?? [],
+              phase: this.voice.phase(),
+              /** A build can run it. */
+              can: !!this.voiceBinary(),
+            }
+          : null;
+      })(),
       speech: (() => {
         const m = this.speechModel();
         return m

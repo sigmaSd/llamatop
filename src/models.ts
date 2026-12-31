@@ -12,8 +12,8 @@ import { basename, dirname, join } from "node:path";
 import { type GgufHeader, type GgufValue, readGguf, tensorBytes } from "./gguf.ts";
 
 /** A speech-to-text model is transcribe.cpp's (its header's stt.* keys): the gateway's /v1/audio/transcriptions
- * runs it (src/speech.ts), not llama.cpp. */
-export type FileKind = "model" | "mmproj" | "adapter" | "speech" | "draft";
+ * runs it (src/speech.ts), not llama.cpp. A voice only reads text aloud (src/voice.ts). */
+export type FileKind = "model" | "mmproj" | "adapter" | "speech" | "draft" | "voice";
 
 /** Architectures of the drafts that only guess for another model (it reads their guesses: --spec-type draft-…). */
 export const DRAFT_ARCHS: Record<string, string> = { dflash: "draft-dflash", eagle3: "draft-eagle3" };
@@ -74,6 +74,12 @@ export interface ModelFile {
   /** A speech model's languages (general.languages), and whether it tells which one it hears (else it must be
    * told: the first is assumed). */
   speech?: { languages: string[]; detects: boolean };
+  /** It has a chat template: a voice (below) without one only reads text aloud. */
+  chats?: boolean;
+  /** An mmproj that makes sound (clip.has_gen_audio_encoder): the languages it speaks, as it or its model says. */
+  speaks?: { languages: string[] };
+  /** The model reads text aloud (src/voice.ts), with this mmproj, in these languages ([]: not said). */
+  voice?: { mmproj: string; languages: string[] };
 }
 
 /** The sampling keys a file may carry, and the run options (src/runs.ts) they stand for. */
@@ -254,6 +260,9 @@ export function describe(path: string, header: GgufHeader, size: number) {
       ? Math.max(0, ...ranges.map((n, h) => num(offsets[h]) + num(n)))
       : vocab * layers;
   const found = tablesIn(header);
+  const languages = (Array.isArray(m["general.languages"]) ? m["general.languages"] : [])
+    .map(text)
+    .filter(Boolean);
   return {
     path,
     file: basename(path),
@@ -287,12 +296,12 @@ export function describe(path: string, header: GgufHeader, size: number) {
     ...efforts(template),
     mmproj: [],
     drafts: [],
+    chats: !!template,
+    ...(kind === "mmproj" && m["clip.has_gen_audio_encoder"] === true ? { speaks: { languages } } : {}),
     ...(stt
       ? {
           speech: {
-            languages: (Array.isArray(m["general.languages"]) ? m["general.languages"] : [])
-              .map(text)
-              .filter(Boolean),
+            languages,
             detects: m["stt.capability.lang_detect"] === true,
           },
         }
@@ -311,8 +320,8 @@ interface Seen {
 }
 
 /** 2: token tables in bytes, measured from the tensor lists, and later parts read for theirs; 3: sampling; 4: speech
- * models (kind "speech"); 7: efforts listed as a map's keys (Muse Glimmer). */
-const SEEN = 8;
+ * models (kind "speech"); 7: efforts listed as a map's keys (Muse Glimmer); 9: voices. */
+const SEEN = 9;
 
 /** The .gguf files under `root`, `depth` levels down (hidden folders and node_modules skipped). */
 async function ggufsUnder(root: string, depth: number, out: string[]) {
@@ -331,6 +340,12 @@ async function ggufsUnder(root: string, depth: number, out: string[]) {
       await ggufsUnder(path, depth - 1, out);
     }
   }
+}
+
+/** Is `mmproj`, which makes sound, `m`'s? The one of the same name, or the folder's only model. */
+function speaksFor(mmproj: ModelFile, m: ModelFile, all: ModelFile[]): boolean {
+  const beside = all.filter((x) => x.dir === m.dir && (x.kind === "model" || x.kind === "voice"));
+  return beside.some((x) => x.title === mmproj.title) ? m.title === mmproj.title : beside.length === 1;
 }
 
 /** Finds the models; keeps what it read, so looking again is quick. */
@@ -412,7 +427,14 @@ export class ModelFinder {
     // a model's mmproj and drafts: the projectors and drafts in its own folder
     for (const m of all) {
       if (m.kind !== "model") continue;
-      m.mmproj = all.filter((p) => p.kind === "mmproj" && p.dir === m.dir).map((p) => p.path);
+      const beside = all.filter((p) => p.kind === "mmproj" && p.dir === m.dir);
+      const voice = beside.find((p) => p.speaks && speaksFor(p, m, all));
+      // a voice's mmproj is its own: it's no eyes for the other models of a folder
+      m.mmproj = beside.filter((p) => !p.speaks || p === voice).map((p) => p.path);
+      if (voice) {
+        m.voice = { mmproj: voice.path, languages: voice.speaks!.languages };
+        if (!m.chats) m.kind = "voice";
+      }
       m.drafts = all.filter((p) => p.kind === "draft" && p.dir === m.dir).map((p) => p.path);
     }
     return all.sort((a, b) => a.kind.localeCompare(b.kind) || a.title.localeCompare(b.title));

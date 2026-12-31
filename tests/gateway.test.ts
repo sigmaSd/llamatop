@@ -12,6 +12,13 @@ import { Processes } from "../src/processes.ts";
 // where a real llama-server.exe starts fine
 const spawns = test.skipIf(process.platform === "win32");
 
+/** A gateway's runs with no voice among them. */
+const noVoice = {
+  voice: () => null,
+  speak: () => Promise.reject(new Error("no voice")),
+  speaking: () => {},
+};
+
 async function setup(name: string) {
   const dir = scratch(name);
   const models = join(dir, "models");
@@ -376,6 +383,7 @@ test.skipIf(process.platform !== "linux")(
       unload: () => Promise.resolve(),
       speech: () => null,
       transcribe: () => Promise.reject(new Error("no speech model")),
+      ...noVoice,
     };
     const gw = await startGateway(runs, {
       port: 0,
@@ -459,6 +467,7 @@ test.skipIf(process.platform !== "linux")(
       unload: () => Promise.resolve(),
       speech: () => null,
       transcribe: () => Promise.reject(new Error("no speech model")),
+      ...noVoice,
     };
     const peers = new Peers(tailscale, ME);
     const gw = await startGateway(runs, {
@@ -553,6 +562,7 @@ test("gateway: speech to text takes a multipart recording and answers with its w
       heard.push({ bytes: audio.length, type, ...(language ? { language } : {}) });
       return Promise.resolve("hello there");
     },
+    ...noVoice,
   };
   const gw = await startGateway(runs, { port: 0, key: () => "gw-key" });
   const base = `http://127.0.0.1:${gw.port}/v1`;
@@ -600,6 +610,69 @@ test("gateway: speech to text takes a multipart recording and answers with its w
     await gw.close();
   }
 });
+
+spawns(
+  "gateway: a voice reads text aloud beside the runs, on the processor, and stops once unused",
+  async () => {
+    const { core, alpha, ask, url, dir } = await setup("gw-voice");
+    const auth = { authorization: "Bearer gw-key" };
+    const say = (body: unknown, headers: Record<string, string> = auth) =>
+      fetch(`${url}/audio/speech`, { method: "POST", headers, body: JSON.stringify(body) });
+    const listed = async () =>
+      ((await (await fetch(`${url}/models`, { headers: auth })).json()) as { data: unknown[] }).data;
+    type Said = { pid: number; args: string[]; input: string };
+    try {
+      expect((await say({ input: "Hi" })).status).toBe(404); // no voice yet
+      const folder = join(dir, "models", "kokoro");
+      fakeModel(join(folder, "Kokoro-82M-F32.gguf"), { "general.name": "Kokoro-82M" });
+      fakeModel(join(folder, "mmproj-Kokoro-82M-F16.gguf"), {
+        "general.architecture": "clip",
+        "general.name": "Kokoro-82M",
+        "general.languages": ["en"],
+        "clip.has_gen_audio_encoder": true,
+      });
+      await core.scan();
+      expect((await listed()).at(-1)).toMatchObject({
+        id: "Kokoro-82M-F32",
+        architecture: { output_modalities: ["audio"] },
+        meta: { kind: "speak", ready: false, languages: ["en"] },
+      });
+      expect((await say({ input: "Hi" }, {})).status).toBe(401);
+
+      expect((await ask({ model: alpha.name })).status).toBe(200);
+      // two at once, by its name and OpenAI's: one server for both
+      const both = await Promise.all([
+        say({ model: "Kokoro-82M-F32", input: "One." }),
+        say({ model: "tts-1", input: "Two." }),
+      ]);
+      expect(both.map((r) => [r.status, r.headers.get("content-type")])).toEqual([
+        [200, "audio/wav"],
+        [200, "audio/wav"],
+      ]);
+      const [one, two] = (await Promise.all(both.map((r) => r.json()))) as Said[];
+      expect([one.input, two.input, one.pid === two.pid]).toEqual(["One.", "Two.", true]);
+      const command = one.args.join(" ");
+      expect(command).toContain(`--mmproj ${join(folder, "mmproj-Kokoro-82M-F16.gguf")}`);
+      expect(command).toContain("-dev none -mmdev none");
+      // the run is still up, though one run at a time is on, and the voice is in none of the runs' lists
+      expect(core.processes.live().map((p) => p.name)).toEqual([alpha.name]);
+      expect(core.state().voice).toMatchObject({ phase: "ready", can: true });
+
+      await core.unloadIdle(Date.now() + 9 * 60_000);
+      expect(core.state().voice?.phase).toBe("ready");
+      await core.unloadIdle(Date.now() + 11 * 60_000);
+      expect(core.state().voice?.phase).toBe(null);
+      expect((await say({ input: "Again." })).status).toBe(200);
+
+      await core.setSettings({ voiceModel: "off" });
+      expect(await listed()).toHaveLength(2);
+      expect((await say({ input: "Hi" })).status).toBe(404);
+    } finally {
+      await core.stop();
+    }
+    expect(core.voice.phase()).toBe(null);
+  },
+);
 
 spawns(
   "gateway: conversations are kept on disk once Settings says so, but not while measuring, and a run gets the time to save them",

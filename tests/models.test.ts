@@ -317,3 +317,33 @@ test("models: the thinking efforts a template lists for reasoning_effort are rea
   expect(describeModel("/m/q3.gguf", header(qwen3), 1)?.thinkingSwitch).toBe(true);
   expect(describeModel("/m/r1.gguf", header("<｜Assistant｜><think>\n"), 1)?.thinkingSwitch).toBe(false);
 });
+
+test("models: a voice is paired with its own mmproj, which is no eyes for the models beside it", async () => {
+  const dir = scratch("voices");
+  const sound = { "general.architecture": "clip", "clip.has_gen_audio_encoder": true };
+  fakeModel(join(dir, "flat", "Chat-Q4_K_M.gguf"), { "general.name": "Chat" });
+  fakeModel(join(dir, "flat", "mmproj-Chat-F16.gguf"), { "general.architecture": "clip" });
+  fakeModel(join(dir, "flat", "Kokoro-F32.gguf"), { "general.name": "Kokoro" });
+  fakeModel(join(dir, "flat", "mmproj-Kokoro-F16.gguf"), {
+    ...sound,
+    "general.name": "Kokoro",
+    "general.languages": ["en"],
+  });
+  // one that chats and speaks stays a model; names that differ don't matter when it's alone
+  fakeModel(join(dir, "alone", "Talker.gguf"), {
+    "general.name": "Talker",
+    "tokenizer.chat_template": "{{ x }}",
+  });
+  fakeModel(join(dir, "alone", "mmproj.gguf"), { ...sound, "general.name": "Other" });
+  const found = await new ModelFinder().find([dir]);
+  const get = (file: string) => found.find((m) => m.file === file)!;
+  expect(get("Kokoro-F32.gguf").kind).toBe("voice");
+  expect(get("Kokoro-F32.gguf").voice).toEqual({
+    mmproj: join(dir, "flat", "mmproj-Kokoro-F16.gguf"),
+    languages: ["en"],
+  });
+  expect(get("Chat-Q4_K_M.gguf").voice).toBeUndefined();
+  expect(get("Chat-Q4_K_M.gguf").mmproj).toEqual([join(dir, "flat", "mmproj-Chat-F16.gguf")]);
+  expect(get("Talker.gguf").kind).toBe("model");
+  expect(get("Talker.gguf").voice).toEqual({ mmproj: join(dir, "alone", "mmproj.gguf"), languages: [] });
+});
